@@ -2640,13 +2640,13 @@ function renderMealResponses(data, insights = null) {
 function renderSensorPlan(plan) {
   const panel = document.getElementById('sensor-plan-panel');
   if (!panel) return;
-  if (!plan) {
+  if (!plan || !plan.active) {
     panel.hidden = true;
     panel.innerHTML = '';
     return;
   }
   panel.hidden = false;
-  if (plan.active) {
+  {
     const badges = [];
     if (plan.day_of_sensor != null) {
       const left = plan.days_left != null ? ` · ${plan.days_left}d left` : '';
@@ -2689,20 +2689,6 @@ function renderSensorPlan(plan) {
         }
       });
     });
-  } else {
-    const prep = plan.prep_checklist || plan.next_actions || [];
-    if (!prep.length) {
-      panel.hidden = true;
-      panel.innerHTML = '';
-      return;
-    }
-    const items = prep.map(item => {
-      const txt = typeof item === 'string' ? item : (item.text || item.label || item.step || '');
-      return `<li>${escapeHtml(String(txt))}</li>`;
-    }).join('');
-    panel.innerHTML =
-      `<div class="sensor-plan-head"><h2>Pre-Sensor Prep Checklist</h2><span class="peak-badge">No active sensor</span></div>` +
-      `<ul class="sensor-plan-list">${items}</ul>`;
   }
 }
 
