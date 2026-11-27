@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     height_cm: str = ""
     birth_date: str = ""
 
+    # Display units for CGM glucose payloads ("mmol" or "mgdl", case-insensitive).
+    glucose_units: str = "mmol"
+
     # Directory containing per-user env files (e.g. users/dan.env). Looked up
     # by settings_for_user() to resolve the right display name / email / sex.
     users_dir: str = "users"
@@ -88,6 +91,11 @@ class Settings(BaseSettings):
     # When empty, the app runs single-user with sqlite_db_path as the
     # "default" user. Example: USERS="dan:/data/dan.db,helen:/data/helen.db"
     users: str = ""
+
+    @property
+    def normalised_glucose_units(self) -> str:
+        """Normalised glucose unit preference: ``'mgdl'`` or ``'mmol'``."""
+        return "mgdl" if (self.glucose_units or "").strip().lower() in ("mgdl", "mg/dl") else "mmol"
 
     @property
     def scan_time_list(self) -> list[str]:
@@ -157,6 +165,7 @@ class Settings(BaseSettings):
             updates["token_dir"] = ""
             updates["height_cm"] = ""
             updates["birth_date"] = ""
+            updates["glucose_units"] = "mmol"
         env_path = self._user_env_path(user_id)
         if env_path is None:
             if multi_user:
@@ -180,6 +189,8 @@ class Settings(BaseSettings):
             updates["height_cm"] = per_user["HEIGHT_CM"]
         if per_user.get("BIRTH_DATE"):
             updates["birth_date"] = per_user["BIRTH_DATE"]
+        if per_user.get("GLUCOSE_UNITS"):
+            updates["glucose_units"] = per_user["GLUCOSE_UNITS"]
         return self.model_copy(update=updates)
 
 

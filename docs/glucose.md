@@ -46,23 +46,24 @@ Pi setup and internals: [`handover-glucose.md`](handover-glucose.md). Agent/LLM 
    predicts hunger / energy slumps). Unlogged-rise detection ("meal at 15:40?")
    and non-food rises labelled from Garmin activities (hard training) and the
    journal (alcohol, stress).
-3. **Check-ins + analytics** — 2–3 h post-meal energy / focus / hunger sliders.
-   Food ranking only for foods eaten ≥3 times (responses to identical meals
-   vary — Hall 2018; PREDICT). Same food at different times of day; last-meal-
-   to-sleep gap vs overnight HR nadir / HRV (ties into `insights/overnight.py`);
-   meal response modified by last night's sleep, Body Battery, stress at meal
-   time and post-meal walks (PREDICT: poor sleep worsens next-day responses).
-   Sluggishness link: dips vs energy ratings, stress, Body Battery. Personal
-   **peak-time-of-day** curve from energy ratings, glucose stability, Body
-   Battery and stress by hour.
-4. **"What to test next" engine** — ranks hypotheses by effect size × how easy
-   to change × sensor days left, and turns each into a `start_experiment`
-   protocol (e.g. *"dinner after 20:00: spike +40 %, deep sleep −12 min, n=6 —
-   test eating by 19:30 for 5 days"*). Sensor planning (repeat staples, a
-   standard test breakfast on days 2 / 7 / 12). Cycle-phase links for
-   menstruating users (luteal glucose responses run higher). A per-person
-   response model so food logging still gives *predicted* responses once the
-   sensors run out.
+3. **Check-ins + analytics** ✅ — 2–3 h post-meal energy / focus / hunger / mood
+   sliders (`checkins`, post-meal nudge banner, `get_checkins` tool). Food
+   ranking only for foods eaten ≥3 times (responses to identical meals vary —
+   Hall 2018; PREDICT). Same food at different times of day; last-meal-to-sleep
+   gap vs overnight HR nadir / HRV (ties into `insights/overnight.py`);
+   sluggishness link (dips vs energy ratings, Spearman r + BH-FDR); personal
+   **peak-time-of-day** curve (`insights/peak_time.py`, `get_peak_time_of_day`
+   tool, Overview chart) from energy ratings, glucose stability, Body Battery
+   and stress by hour; 6 CGM KB rules + `InsightScanner.scan_glucose()` +
+   portable prompt meals block + `GLUCOSE_UNITS` (`mmol` / `mgdl`).
+4. **"What to test next" engine** ✅ — `insights/suggestions.py` +
+   `GET /api/glucose/insights` + `get_meal_suggestions` tool. Ranks hypotheses
+   by effect size × confidence × ease × sensor days left, with one-tap
+   `POST /api/experiments/start` (`source='meals'`) protocols. 14-day sensor
+   planner (repeat staples, standard test windows, or pre-sensor prep checklist
+   in the Journal tab). Cycle-phase glucose context for menstruating users.
+   Per-person regularised response model once ≥30 clean meals exist, plus
+   `log_meal` chat write tool.
 
 ## Prior art reused / considered
 

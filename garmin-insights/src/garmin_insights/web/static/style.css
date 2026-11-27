@@ -2576,3 +2576,99 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-table th { color: var(--muted); font-weight: 500; }
 .meal-table td.meal-name { white-space: normal; min-width: 140px; }
 .meal-unlogged { margin-top: 10px; font-size: 0.8rem; color: var(--muted); }
+
+/* ---- Peak Time of Day ---- */
+.peak-time-badges { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 4px 0 12px; }
+.peak-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 500;
+  background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+}
+.peak-badge small { color: var(--muted); font-weight: 400; }
+.peak-badge.peak-good { background: var(--good-soft); color: var(--green); border-color: transparent; font-weight: 600; }
+.peak-badge.peak-warn { background: var(--warn-soft); color: var(--yellow); border-color: transparent; font-weight: 600; }
+.peak-badge.peak-sig { color: var(--muted); font-size: 0.74rem; }
+
+/* ---- Check-in widget & post-meal nudge ---- */
+.nudge-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  margin-top: 18px; padding: 10px 14px; border-radius: var(--radius-sm);
+  background: var(--warn-soft); color: var(--yellow); border: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+.nudge-banner[hidden] { display: none; }
+.checkin-form { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); }
+.checkin-form h2 { font-size: 1rem; margin-bottom: 8px; }
+.checkin-sliders {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px 16px; margin: 10px 0 12px;
+}
+.checkin-slider-row {
+  display: grid; grid-template-columns: 62px 1fr 42px; align-items: center; gap: 10px;
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border);
+  font-size: 0.82rem; color: var(--muted);
+}
+.checkin-slider-row input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+.checkin-slider-row strong { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+
+/* ---- Meal insight sub-blocks & experiment suggestions ---- */
+.meal-subblock {
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border);
+  font-size: 0.84rem;
+}
+.meal-subblock[hidden] { display: none; }
+.meal-subblock h3 {
+  font-size: 0.9rem; font-weight: 600; color: var(--text); margin-bottom: 8px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.meal-subblock-meta { font-size: 0.78rem; color: var(--muted); font-weight: 400; }
+.meal-kv-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.meal-kv {
+  padding: 6px 10px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border); font-size: 0.8rem;
+}
+.meal-kv small { display: block; color: var(--muted); font-size: 0.72rem; }
+.meal-kv b { color: var(--text); }
+.meal-kv.sig { background: var(--accent-soft); border-color: transparent; }
+.meal-kv.good { background: var(--good-soft); border-color: transparent; }
+.meal-kv.good b { color: var(--green); }
+.meal-kv.warn { background: var(--warn-soft); border-color: transparent; }
+.meal-kv.warn b { color: var(--yellow); }
+.meal-kv.bad { background: var(--bad-soft); border-color: transparent; }
+.meal-kv.bad b { color: var(--red); }
+
+.suggestion-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.suggestion-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border);
+}
+.suggestion-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.suggestion-head strong { color: var(--text); font-size: 0.88rem; }
+.suggestion-score {
+  font-size: 0.72rem; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); white-space: nowrap;
+}
+.suggestion-stmt { color: var(--text); font-size: 0.82rem; line-height: 1.45; }
+.suggestion-ev { color: var(--muted); font-size: 0.76rem; line-height: 1.4; }
+.suggestion-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; padding-top: 4px; }
+.suggestion-status { font-size: 0.76rem; color: var(--muted); }
+
+/* ---- Sensor Planner (Journal tab) ---- */
+.sensor-plan {
+  margin-top: 24px; padding: 14px 16px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border); font-size: 0.84rem;
+}
+.sensor-plan[hidden] { display: none; }
+.sensor-plan-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.sensor-plan-head h2 { font-size: 1rem; margin: 0; }
+.sensor-plan-list { margin: 6px 0 10px 18px; color: var(--text); display: flex; flex-direction: column; gap: 4px; }
+.sensor-plan-phases { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 8px; }
+.sensor-phase {
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--surface); border: 1px solid var(--border); font-size: 0.78rem;
+}
+.sensor-phase.current { border-color: var(--accent); background: var(--accent-soft); }
+.sensor-phase b { display: block; color: var(--text); margin-bottom: 2px; }
+.sensor-phase small { color: var(--muted); }

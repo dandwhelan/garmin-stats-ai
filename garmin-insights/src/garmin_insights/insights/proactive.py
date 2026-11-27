@@ -67,6 +67,10 @@ _CONCERN_DIRECTIONS = {
     "bodyBatteryChange": -1,
     "averageSpo2": -1,
     "totalSteps": -1,
+    "glucose_cv_pct": 1,
+    "glucose_tir_pct": -1,
+    "glucose_mean_mmol": 1,
+    "glucose_overnight_mmol": 1,
 }
 
 # Overnight-physiology deviations map onto their own KB rules. The metrics
@@ -608,6 +612,180 @@ class InsightScanner:
         _emit("rhr_fitness_trend", "rhr_trend", fitness.rhr_trend(complete, today))
         return findings
 
+    def scan_glucose(self, days: int = 14) -> list[dict[str, Any]]:
+        """Detect CGM glucose variability, TIR dips, unlogged rises, and meal patterns.
+
+        Only concern-direction deviations emit findings (low CV and high TIR never
+        alarm). Returns [] silently when the database has no glucose data.
+        """
+        db_path = getattr(self._memory, "db_path", None) or getattr(self._memory, "_db_path", None)
+        if not db_path:
+            return []
+        try:
+            import numpy as np
+            from garmin_insights.insights import glucose, meals
+
+            today = datetime.now().date()
+            end = today.isoformat()
+            start = (today - timedelta(days=days)).isoformat()
+            g_summary = glucose.summary(db_path, start, end, include_series=False)
+            m_analysis = meals.analyse(db_path, start, end)
+        except Exception as exc:
+            logger.debug("glucose scan unavailable: %s", exc)
+            return []
+
+        if not g_summary.get("available") and not m_analysis.get("glucose_available"):
+            return []
+
+        rules_by_name = {r.name: r for r in INSIGHT_RULES}
+        findings: list[dict[str, Any]] = []
+
+        def _emit(finding: dict[str, Any], rule_name: str) -> None:
+            finding["source"] = "glucose_cgm"
+            finding["rule_name"] = rule_name
+            rule = rules_by_name.get(rule_name)
+            if rule is not None:
+                _attach_rule_metadata(finding, rule, self._biological_sex)
+            findings.append(finding)
+
+        day_map = g_summary.get("days") or {}
+        yesterday = (today - timedelta(days=1)).isoformat()
+        recent_days = [today.isoformat(), yesterday]
+
+        # 1. High CV (concern direction ONLY: > 25% or > prior mean + 1.5 SD)
+        all_cvs = {
+            d: float(v["glucose_cv_pct"])
+            for d, v in day_map.items()
+            if isinstance(v, dict) and v.get("glucose_cv_pct") is not None
+        }
+        recent_cvs = [(d, all_cvs[d]) for d in recent_days if d in all_cvs]
+        if recent_cvs:
+            worst_day, worst_cv = max(recent_cvs, key=lambda x: x[1])
+            prior_cvs = [v for d, v in all_cvs.items() if d < worst_day]
+            prior_mean = float(np.mean(prior_cvs)) if len(prior_cvs) >= 3 else None
+            prior_sd = float(np.std(prior_cvs, ddof=1)) if len(prior_cvs) >= 3 else None
+            over_baseline = (
+                prior_mean is not None
+                and prior_sd is not None
+                and prior_sd > 0
+                and worst_cv > prior_mean + 1.5 * prior_sd
+            )
+            if worst_cv > 25.0 or over_baseline:
+                f: dict[str, Any] = {
+                    "kind": "high_cv",
+                    "metric": "glucose_cv_pct",
+                    "date": worst_day,
+                    "value": round(worst_cv, 1),
+                }
+                if prior_mean is not None:
+                    f["baseline_mean"] = round(prior_mean, 1)
+                if prior_sd is not None:
+                    f["baseline_std"] = round(prior_sd, 1)
+                _emit(f, "personal_glycaemic_variability")
+
+        # 2. Low TIR (concern direction ONLY: < 85% or < prior mean - 1.5 SD)
+        all_tirs = {
+            d: float(v["glucose_tir_pct"])
+            for d, v in day_map.items()
+            if isinstance(v, dict) and v.get("glucose_tir_pct") is not None
+        }
+        recent_tirs = [(d, all_tirs[d]) for d in recent_days if d in all_tirs]
+        if recent_tirs:
+            worst_day, worst_tir = min(recent_tirs, key=lambda x: x[1])
+            prior_tirs = [v for d, v in all_tirs.items() if d < worst_day]
+            prior_mean = float(np.mean(prior_tirs)) if len(prior_tirs) >= 3 else None
+            prior_sd = float(np.std(prior_tirs, ddof=1)) if len(prior_tirs) >= 3 else None
+            below_baseline = (
+                prior_mean is not None
+                and prior_sd is not None
+                and prior_sd > 0
+                and worst_tir < prior_mean - 1.5 * prior_sd
+            )
+            if worst_tir < 85.0 or below_baseline:
+                f = {
+                    "kind": "low_tir",
+                    "metric": "glucose_tir_pct",
+                    "date": worst_day,
+                    "value": round(worst_tir, 1),
+                }
+                if prior_mean is not None:
+                    f["baseline_mean"] = round(prior_mean, 1)
+                if prior_sd is not None:
+                    f["baseline_std"] = round(prior_sd, 1)
+                _emit(f, "sleep_glucose_response")
+
+        # 3. Recent big unlogged rises (within last 3 days, >= 2.0 mmol/L)
+        rise_cutoff = (today - timedelta(days=3)).isoformat()
+        recent_rises = [
+            r for r in (m_analysis.get("unlogged_rises") or [])
+            if str(r.get("start", ""))[:10] >= rise_cutoff
+            and float(r.get("rise_mmol") or 0) >= 2.0
+        ]
+        if recent_rises:
+            _emit(
+                {
+                    "kind": "unlogged_rises",
+                    "metric": "glucose_mean_mmol",
+                    "count": len(recent_rises),
+                    "max_rise_mmol": round(max(float(r["rise_mmol"]) for r in recent_rises), 1),
+                    "rises": recent_rises[-5:],
+                },
+                "personal_glycaemic_variability",
+            )
+
+        # 4. Reliable worst food (reliable=True and median_rise_mmol >= 2.5)
+        high_foods = [
+            food for food in (m_analysis.get("foods") or [])
+            if food.get("reliable") is True
+            and float(food.get("median_rise_mmol") or 0) >= 2.5
+        ]
+        if high_foods:
+            worst = high_foods[0]
+            _emit(
+                {
+                    "kind": "high_response_food",
+                    "metric": "glucose_cv_pct",
+                    "food": worst["description"],
+                    "servings": int(worst["servings"]),
+                    "median_rise_mmol": float(worst["median_rise_mmol"]),
+                    "rise_range_mmol": list(worst.get("rise_range_mmol") or []),
+                },
+                "personal_glycaemic_variability",
+            )
+
+        # 5. Post-meal dip pattern (>= 2 clean meals with dip_mmol >= 0.6)
+        dip_meals = []
+        for m in m_analysis.get("meals") or []:
+            resp = m.get("response")
+            if not isinstance(resp, dict):
+                continue
+            if set(resp.get("flags") or []) & {"overlap", "exercise"}:
+                continue
+            if float(resp.get("dip_mmol") or 0) >= 0.6:
+                dip_meals.append(m)
+        if len(dip_meals) >= 2:
+            _emit(
+                {
+                    "kind": "post_meal_dip_pattern",
+                    "metric": "glucose_mean_mmol",
+                    "count": len(dip_meals),
+                    "max_dip_mmol": round(
+                        max(float(m["response"]["dip_mmol"]) for m in dip_meals), 1
+                    ),
+                    "examples": [
+                        {
+                            "eaten_at": m["eaten_at"],
+                            "description": m["description"],
+                            "dip_mmol": float(m["response"]["dip_mmol"]),
+                        }
+                        for m in dip_meals[-5:]
+                    ],
+                },
+                "post_meal_glucose_dip",
+            )
+
+        return findings
+
     def run_full_scan(self) -> dict[str, list[dict[str, Any]]]:
         """Run all detection passes and return categorized findings."""
         return {
@@ -617,4 +795,5 @@ class InsightScanner:
             "behavior_impacts": self.scan_behavior_impacts(),
             "trends": self.scan_trends(),
             "fitness": self.scan_fitness_guidelines(),
+            "glucose": self.scan_glucose(),
         }

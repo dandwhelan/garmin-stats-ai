@@ -7,6 +7,7 @@ LLM agent as tools via the tool-calling interface.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -357,6 +358,7 @@ class AnalysisEngine:
         start_date: str,
         lag_days: int = 1,
         min_days_per_arm: int = 5,
+        date_resolver: Callable[[str, str], tuple[set[str], set[str]]] | None = None,
     ) -> dict | None:
         """Evaluate an n-of-1 self-experiment: a target metric on days the user
         performed a behaviour vs days they did not, since ``start_date``.
@@ -367,7 +369,9 @@ class AnalysisEngine:
         night they affect" rule — since sleep/overnight metrics are keyed to the
         wake-up date. ``lag_days=0`` compares the same calendar day. Today is
         excluded (its data is incomplete). Behaviour names are resolved fuzzily
-        against what's actually logged in the window.
+        against what's actually logged in the window, unless ``date_resolver``
+        is supplied (e.g. for meal-based experiments), in which case only
+        ``eligible_dates`` are included and partitioned by ``on_dates``.
 
         Returns ``None`` only when the metric never appears in the window;
         otherwise a dict of arm sizes, means, effect and significance — even
@@ -390,11 +394,18 @@ class AnalysisEngine:
         except ValueError:
             days_elapsed = len(summaries)
 
-        # Resolve the behaviour against what's logged in the window (fuzzy).
-        all_behaviors: set[str] = set()
-        for s in summaries:
-            all_behaviors.update(s.get("lifestyle", {}).keys())
-        canonical = self.find_matching_behavior(behavior, list(all_behaviors))
+        # Resolve behaviour dates either via an external resolver (e.g. meals)
+        # or fuzzily against the Garmin lifestyle journal in the window.
+        on_dates: set[str] | None = None
+        eligible_dates: set[str] | None = None
+        canonical: str | None = None
+        if date_resolver is not None:
+            on_dates, eligible_dates = date_resolver(start_date, yesterday)
+        else:
+            all_behaviors: set[str] = set()
+            for s in summaries:
+                all_behaviors.update(s.get("lifestyle", {}).keys())
+            canonical = self.find_matching_behavior(behavior, list(all_behaviors))
 
         # Look the lagged target date up explicitly so a missing day (unworn
         # watch / sync gap) never pairs a behaviour with the wrong night.
@@ -405,6 +416,8 @@ class AnalysisEngine:
         for s in summaries:
             behavior_date = s.get("date")
             if behavior_date is None:
+                continue
+            if eligible_dates is not None and behavior_date not in eligible_dates:
                 continue
             if lag_days:
                 try:
@@ -420,11 +433,14 @@ class AnalysisEngine:
             if metric_val is None:
                 continue
 
-            behavior_data = s.get("lifestyle", {}).get(canonical) if canonical else None
-            # No journal_active_dates gate here: the experiment protocol has the
-            # user leave the journal unlogged on off-days, so every day since
-            # the start date is a deliberate on- or off-day.
-            (vals_on if _behavior_present(behavior_data) else vals_off).append(float(metric_val))
+            if on_dates is not None:
+                (vals_on if behavior_date in on_dates else vals_off).append(float(metric_val))
+            else:
+                behavior_data = s.get("lifestyle", {}).get(canonical) if canonical else None
+                # No journal_active_dates gate here: the experiment protocol has the
+                # user leave the journal unlogged on off-days, so every day since
+                # the start date is a deliberate on- or off-day.
+                (vals_on if _behavior_present(behavior_data) else vals_off).append(float(metric_val))
 
         n_on, n_off = len(vals_on), len(vals_off)
         mean_on = float(np.mean(vals_on)) if vals_on else None

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from garmin_insights.config import Settings
+from garmin_insights.insights.checkins import SCHEMA_SQL as CHECKINS_SCHEMA_SQL
 from garmin_insights.insights.glucose import SCHEMA_SQL as GLUCOSE_SCHEMA_SQL
 from garmin_insights.insights.meals import SCHEMA_SQL as MEALS_SCHEMA_SQL
 
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     expected_direction TEXT NOT NULL DEFAULT 'increase',
     lag_days INTEGER NOT NULL DEFAULT 1,
     min_days_per_arm INTEGER NOT NULL DEFAULT 5,
+    source TEXT NOT NULL DEFAULT 'lifestyle',
     status TEXT NOT NULL DEFAULT 'active',
     verdict TEXT,
     result_json TEXT,
@@ -121,7 +123,7 @@ CREATE TABLE IF NOT EXISTS scale_readings (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_scale_readings_date ON scale_readings (date);
-""" + GLUCOSE_SCHEMA_SQL + MEALS_SCHEMA_SQL
+""" + GLUCOSE_SCHEMA_SQL + MEALS_SCHEMA_SQL + CHECKINS_SCHEMA_SQL
 
 class MemoryStore:
     """SQLite-backed context and memory persistence."""
@@ -143,6 +145,12 @@ class MemoryStore:
         try:
             cursor = conn.cursor()
             cursor.executescript(_SCHEMA_SQL)
+            try:
+                cursor.execute(
+                    "ALTER TABLE experiments ADD COLUMN source TEXT NOT NULL DEFAULT 'lifestyle'"
+                )
+            except sqlite3.OperationalError:
+                pass  # column already exists
             conn.commit()
             logger.info("SQLite schema initialised.")
         except Exception as e:
@@ -651,6 +659,7 @@ class MemoryStore:
         expected_direction: str = "increase",
         lag_days: int = 1,
         min_days_per_arm: int = 5,
+        source: str = "lifestyle",
     ) -> int:
         """Register a new active experiment. Raises sqlite3.IntegrityError when
         the name is already taken (the UNIQUE constraint)."""
@@ -665,11 +674,11 @@ class MemoryStore:
                 """
                 INSERT INTO experiments
                     (name, hypothesis, behavior, metric, expected_direction,
-                     lag_days, min_days_per_arm, status, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'active', datetime('now'))
+                     lag_days, min_days_per_arm, source, status, started_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', datetime('now'))
                 """,
                 (name, hypothesis, behavior, metric, expected_direction,
-                 int(lag_days), int(min_days_per_arm)),
+                 int(lag_days), int(min_days_per_arm), source),
             )
             conn.commit()
             return cursor.lastrowid

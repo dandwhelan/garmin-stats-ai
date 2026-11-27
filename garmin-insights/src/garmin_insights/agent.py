@@ -141,12 +141,14 @@ trends and correlations, and recall/save context from previous sessions.
   logs confirm it", but still an association in personal data, not clinical proof. Suggest \
   concluding (conclude=true) only once BOTH arms have enough days.
 - **Glucose (CGM).** When daily summaries carry glucose_* fields the user is wearing a \
-  FreeStyle Libre sensor; get_glucose_data gives the per-day metrics and an intraday curve. \
-  Report glucose in mmol/L against the user's own data and the non-diabetic tight range \
-  (3.9-7.8), never as a diabetes or prediabetes finding. A single meal's spike varies a lot \
-  between days, so only call a food a pattern once it has been eaten several times. \
-  get_meal_responses links logged meals to their rise, area and later dip; a large dip \
-  2-4 h after eating is the likeliest glucose explanation for a reported slump.
+  FreeStyle Libre sensor; get_glucose_data gives per-day metrics and an intraday curve. \
+  Report glucose in the unit given by the tool's `units` field (default mmol/L; non-diabetic \
+  tight range 3.9–7.8 mmol/L / 70–140 mg/dL) against the user's own data, never as a \
+  diabetes or prediabetes finding. Single-meal spikes vary day to day, so only call a food \
+  a pattern once eaten several times. Use get_meal_responses for meal rise/area/dip (a \
+  large 2–4 h dip is the likeliest glucose explanation for a slump), log_meal to record \
+  meals mentioned in chat, get_checkins for energy check-ins, get_peak_time_of_day for \
+  time-of-day patterns, and get_meal_suggestions for personalised lower-spike swaps.
 
 {medical_knowledge}
 """
@@ -289,6 +291,7 @@ class HealthAgent:
             repo=self._repo,
             memory=self._memory,
             analysis=self._analysis,
+            settings=self._settings,
         )
 
         self._client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
@@ -1025,6 +1028,38 @@ class HealthAgent:
         except Exception as e:
             logger.debug("Portable prompt: activities fetch failed: %s", e)
 
+        # Logged meals + per-meal CGM glucose responses (omitted for non-CGM / no-meal users).
+        meals_snapshot: dict = {}
+        try:
+            from garmin_insights.insights import glucose as _glucose, meals as _meals
+
+            _m_raw = _meals.analyse(self._repo.db_path, start, end)
+            _m_conv = _glucose.convert_meals_payload(
+                _m_raw, getattr(self._settings, "glucose_units", "mmol")
+            )
+            _raw_meals = _m_conv.get("meals") or []
+            _raw_foods = _m_conv.get("foods") or []
+            _raw_rises = _m_conv.get("unlogged_rises") or []
+            if _raw_meals or _raw_rises:
+                _meal_keys = (
+                    "eaten_at", "description", "carbs_g", "protein_g",
+                    "fat_g", "kcal", "tags", "response",
+                )
+                compact_meals = [
+                    {k: m[k] for k in _meal_keys if m.get(k) not in (None, [], "")}
+                    for m in _raw_meals[-15:]
+                ]
+                meals_snapshot = {
+                    "units": _m_conv.get("units", "mmol/L"),
+                    "meals": compact_meals,
+                }
+                if _raw_foods:
+                    meals_snapshot["foods"] = _raw_foods[:10]
+                if _raw_rises:
+                    meals_snapshot["unlogged_rises"] = _raw_rises[-5:]
+        except Exception as e:
+            logger.debug("Portable prompt: meals fetch failed: %s", e)
+
         # Slow-moving fitness markers (VO2 max, fitness age, weight). These
         # update infrequently, so we look back up to a year and keep the most
         # recent readings — the latest value may legitimately predate the
@@ -1275,6 +1310,27 @@ class HealthAgent:
             if any(k in fitness_markers for k in
                    ("weight_kg", "body_fat_pct", "visceral_fat_rating", "muscle_mass_kg")):
                 kb_metrics.update({"weight", "body_fat", "visceral_fat", "muscle_mass"})
+            has_glucose_data = (
+                bool(meals_snapshot)
+                or bool(scan_findings.get("glucose"))
+                or any(
+                    any(k.startswith("glucose_") for k in s)
+                    for s in summaries
+                )
+            )
+            if has_glucose_data:
+                kb_metrics.update({
+                    "glucose_mean_mmol", "glucose_cv_pct", "glucose_tir_pct",
+                    "glucose_overnight_mmol", "last_meal_hour",
+                })
+                kb_rule_names.update({
+                    "post_meal_glucose_dip",
+                    "personal_glycaemic_variability",
+                    "sleep_glucose_response",
+                    "post_meal_walking_glucose",
+                    "late_eating_glucose_sleep",
+                    "cgm_accuracy_caveats",
+                })
             keep = select_relevant_rule_names(
                 metrics=kb_metrics,
                 behaviors=kb_behaviors,
@@ -1523,6 +1579,14 @@ class HealthAgent:
                     "```\n\n"
                 )
                 if activities else ""
+            )
+            + (
+                f"## Meals & glucose responses (most recent {len(meals_snapshot.get('meals', []))} "
+                f"meals, food summaries, and unlogged rises; units: {meals_snapshot.get('units', 'mmol/L')})\n"
+                "```json\n"
+                f"{json.dumps(_round_floats(meals_snapshot), default=str)}\n"
+                "```\n\n"
+                if meals_snapshot else ""
             )
             + (
                 f"## Fitness markers (latest known readings + recent trend; "

@@ -13,19 +13,11 @@ internals) and [`glucose.md`](glucose.md) (the product roadmap).
   existing Garmin data so the app can tell the user (a) their peak time of
   day, (b) which foods leave them sluggish or feeling worse, and (c) **what
   to change and test next**.
-- **Done (phases 1–2):** glucose ingestion with quality filtering, the meal
-  log (photo / barcode / staples), the glucose response for each meal, two
-  agent tools, two dashboard sections, the Journal UI, 42 tests, and docs.
+- **Done (phases 1–4):** glucose ingestion with quality filtering, `GLUCOSE_UNITS` (`mmol`/`mgdl`), meal log (photo / barcode / staples / `log_meal` chat tool), per-meal glucose responses + time-of-day splits + sluggishness link, energy/focus/hunger/mood check-ins with post-meal nudge, Peak Time of Day curve, late-dinner vs sleep analysis, ranked "What to test next" hypotheses with one-tap `POST /api/experiments/start` (`source='meals'`), 14-day sensor planner / prep checklist, cycle-phase glucose context, per-user response model, 6 CGM KB rules (70 total), `InsightScanner.scan_glucose()`, portable-prompt meal snapshot, 6 agent tools (41 total), Dashboard + Journal UI, and docs.
 - **Where it lives:** branch `ccr-41f0f8c2-0gtqri`, **PR #85**
-  (`dandwhelan/garmin-stats-ai`). It's a draft, CI is green on 3.11 and 3.12,
-  and it has no merge conflicts. **Not merged.** Only the user merges.
-- **Next:** see §7. The priorities are: real-data verification on the Pi,
-  then phase 3 (energy check-ins, sluggishness link, peak-time-of-day curve,
-  how the same food behaves at different times of day), then phase 4 (the
-  "what to test next" engine).
-- **Nothing has touched real hardware or live external APIs yet.** Juggluco,
-  a LibreView export, Claude vision and Open Food Facts were all exercised
-  only through tests and mocks. Treat §6 as the risk list.
+  (`dandwhelan/garmin-stats-ai`). It's a draft; **not merged.** Only the user merges.
+- **Next:** see §7. Real-data shakedown on the Pi (Phase 2.9: Juggluco / Libre sensor live data, compression-low tuning, live photo estimate) and remaining polish items (T-1, T-2, T-4..T-7).
+- **Live verifications completed:** Open Food Facts barcode lookup (R8) verified live; `activity_summary.time` confirmed UTC on Pi (R11 / T-8). Juggluco, a real LibreView export, and live Claude vision remain to be verified with real hardware/data (see §6).
 
 ---
 
@@ -266,13 +258,13 @@ of this workaround and harmless.
 | R5 | **Compression-low thresholds are literature-plausible guesses**, never tuned on real nights. | Inspect grey dips after 3–5 nights; tune the `_COMPRESSION_*` constants; add a regression test from real data. |
 | R6 | **LibreView CSV parsing was tested only on hand-written samples** (UK and US layouts). Real exports can have extra header lines or locale separators. | Import a real file; extend `parse_libreview_csv` and add a fixture from it with values anonymised. |
 | R7 | **Photo estimate never called live.** Model id comes from `CLAUDE_MODEL`; image limits are 5 MB, jpeg/png/webp/gif. | Do one real call. Confirm the forced tool works on the configured model and check the latency on the Pi. |
-| R8 | **Open Food Facts never called live** (sandbox network). | `curl https://world.openfoodfacts.org/api/v2/product/<ean>.json?fields=product_name,nutriments` from the Pi. |
+| R8 | ✅ **Open Food Facts live verified.** `lookup_barcode` verified against live `world.openfoodfacts.org` v2 API. | Keep an eye on rate limits / field changes; regression tests cover mocked payloads. |
 | R9 | **`BarcodeDetector` may need a secure context.** The dashboard is plain `http://pi5:8081`. | If the Scan button never appears on the phone, the typed-digits fallback still works. Tailscale-serve HTTPS (already used for Web Bluetooth) also fixes it. |
 | R10 | **The glucose chart uses a category x-axis,** so time gaps aren't drawn to scale. Meal markers snap to the next plotted point and are approximate for windows over 30 days (hourly buckets). | Move to a time scale (needs a Chart.js date adapter from an allowed CDN) or insert null points at gaps. |
-| R11 | **`activity_summary.time` is assumed to be GMT** in `meals._activity_windows`. | Check against one known activity on the Pi; adjust if it's local time. |
+| R11 | ✅ **`activity_summary.time` verified UTC on Pi.** Matches `meals._activity_windows` GMT/UTC handling (T-8 closed). | No change needed. |
 | R12 | **Response timing assumes `eaten_at` is when eating started.** Late logging moves the baseline window onto the rise. | Phase 2.5: snap the meal to the detected rise onset when it is within ±30 min, or warn when the peak is under 10 min after the logged time. |
-| R13 | **No glucose rules in the medical KB / `InsightScanner`,** so scans and the proactive scanner never mention glucose unless the agent calls the tools itself. | §7, P3-6 / P3-7. |
-| R14 | **The portable prompt** gets the daily `glucose_*` / meal keys through the summaries, but no individual meals or responses. | §7, P3-8. |
+| R13 | ✅ **Glucose KB rules + `InsightScanner.scan_glucose()` implemented** (P3-6 / P3-7; 70 total KB rules). | Tune thresholds against real sensor data during shakedown. |
+| R14 | ✅ **Portable prompt embeds recent meals & food summary** (P3-8). | Keep compact within prompt budget. |
 | R15 | **A single-process web server** runs the photo-estimate call in the default executor; a slow API call takes a thread. | Fine at this scale; note it if adding more blocking calls. |
 
 ---
@@ -294,114 +286,33 @@ and update `CLAUDE.md` as you go.
 - **S-4** Do one live photo estimate and one barcode look-up from the phone
   (R7, R8, R9).
 
-### Phase 3: check-ins and analytics
-- **P3-1 Energy check-ins.** New table, e.g. `checkins(id, at local, energy
-  1-5, focus 1-5, hunger 1-5, mood 1-5 optional, note)`. A Journal-tab
-  widget with sliders and a **"2–3 h after your last meal"** nudge (the
-  frontend can show a banner when the newest meal is 2–3 h old and has no
-  check-in after it). Endpoints `GET/POST /api/checkins`. Daily summary
-  keys `checkin_energy_mean` and `afternoon_energy`. Agent tool
-  `get_checkins`. *Tests: CRUD, summary merge, API.*
-- **P3-2 Sluggishness link.** For each meal, attach the nearest check-in at
-  90–240 min, then report energy against dip / rise / iAUC / carbs (Spearman
-  r with n and p, using `stats_utils` + BH-FDR across the pairs), and rank
-  meals by the energy that follows them. Add this to `meals.analyse` output
-  and the Meal Responses section. *Acceptance: with synthetic data where big
-  dips precede low energy, the correlation is significant and the ranking
-  correct.*
-- **P3-3 Peak-time-of-day curve.** Hourly profile (local 06–23) combining:
-  check-in energy (where present), glucose stability (rolling SD /
-  time-in-range by hour), Garmin stress (`stress_intraday`) and body battery
-  (`body_battery_intraday`). Z-score each against the user's own data and
-  blend into a 0–100 index with a confidence band; report the top 2-hour
-  window and the slump window. New dashboard section, probably under
-  Overview or Lifestyle. Reuse the intraday loaders in
-  `web/visualizations.py` (`intraday heatmap`). *Acceptance: synthetic data
-  with a planted 10:00 peak and 15:00 slump is recovered.*
-- **P3-4 Same food at different times of day.** In `food_summary`, split
-  each description by time bucket (breakfast < 11, lunch 11–16, dinner > 16)
-  and report the difference in median rise when both buckets have ≥2 clean
-  servings. Also the evening vs morning response across all meals.
-- **P3-5 Late meals and sleep.** Join `last_meal_hour` (day D) with the next
-  night (summary D+1 and `overnight_cache` for night D→D+1): `hr_dip_pct`,
-  `hr_nadir_pct_of_night`, HRV, deep sleep, and overnight glucose. Report
-  the gap between last meal and sleep onset in hours, set against those
-  values. Feed P4.
-- **P3-6 KB rules** (`knowledge/medical.py`). Add evidence-tier rules with
-  confounders and the right tier:
-  - post-meal dip → hunger / energy (Wyatt 2021 *Nat Metab*, Tier B);
-  - personal variability in responses (Berry 2020 *Nat Med* PREDICT 1;
-    Zeevi 2015 *Cell*, Tier B);
-  - poor sleep → worse next-day glucose response (Tsereteli 2022
-    *Diabetologia*, Tier B);
-  - post-meal walking lowers the rise (Buffey 2022 *Sports Med*
-    meta-analysis, Tier A);
-  - late eating → worse glucose and sleep (Tier B/C);
-  - CGM accuracy caveats (Tier note).
-  **Update `test_medical_kb.py` counts and the KB size note in `CLAUDE.md`**
-  (the prompt-size budget is about 16.7k chars, so keep summaries short).
-- **P3-7 Scanner findings.** Add `InsightScanner.scan_glucose()` (category
-  `glucose`) emitting: today's or yesterday's high-CV or low-TIR day against
-  baseline, big unlogged rises, a reliable worst food, and a large post-meal
-  dip pattern. These then reach `generate_scan_report`'s injected context and
-  the CLI scan. Respect concern directions; good days never alarm.
-- **P3-8 Portable prompt.** Embed the last N meals with their responses and
-  the `foods` summary in `build_portable_prompt`, compact like the workouts
-  block.
-- **P3-9 Units setting.** `GLUCOSE_UNITS=mmol|mgdl` per user
-  (`config.settings_for_user` overlay). Convert at the API edge and in agent
-  tool output. Internal keys keep the `_mmol` suffix, so add `units` to the
-  payloads.
+### Phase 3: check-ins and analytics ✅
+- **P3-1 Energy check-ins.** ✅ Implemented (`insights/checkins.py`, `checkins` table, Journal widget + post-meal nudge banner, `GET/POST /api/checkins`, `DELETE /api/checkins/{id}`, `daily_summaries` keys `checkin_energy_mean` / `afternoon_energy`, `get_checkins` tool).
+- **P3-2 Sluggishness link.** ✅ Implemented (meals attached to 90–240 min check-ins, Spearman r + BH-FDR via `stats_utils`, foods ranked by post-meal energy in `meals.analyse` and Meal Responses `#meal-sluggishness`).
+- **P3-3 Peak-time-of-day curve.** ✅ Implemented (`insights/peak_time.py`, `GET /api/peak-time`, `get_peak_time_of_day` tool, Overview `#peak-time-section` chart with 95% CI band + peak/slump badges).
+- **P3-4 Same food at different times of day.** ✅ Implemented (`food_summary` breakfast/lunch/dinner splits + `time_of_day_delta`, overall `time_of_day` summary + `#meal-tod` sub-block).
+- **P3-5 Late meals and sleep.** ✅ Implemented (dinner→sleep gap paired with next-night `sleep_summary` & `overnight_cache`, surfaced in `GET /api/glucose/insights` and `#meal-late-sleep`).
+- **P3-6 KB rules.** ✅ Implemented (6 evidence-tier glucose rules added to `knowledge/medical.py`, bringing total from 64 → 70).
+- **P3-7 Scanner findings.** ✅ Implemented (`InsightScanner.scan_glucose()`).
+- **P3-8 Portable prompt.** ✅ Implemented (recent meals + food medians embedded in `build_portable_prompt`).
+- **P3-9 Units setting.** ✅ Implemented (`GLUCOSE_UNITS=mmol|mgdl` per user; API & UI respect `units`).
 
-### Phase 4: "What to test next" engine
-- **P4-1 Hypothesis generator.** A new module `insights/suggestions.py`.
-  Candidates come from the phase 3 outputs:
-  - late dinner → sleep or overnight HR;
-  - a food with a big rise or dip → afternoon energy;
-  - post-meal walk vs none (needs activities, or a "walked after" tag);
-  - breakfast composition (protein-first vs carb-first, from macros);
-  - carbs per meal ≥ X → dip;
-  - meal order / fibre.
-
-  Score each as effect size × confidence (n, p) × ease of change × sensor
-  days left. Output: a statement, the evidence, and a proposed protocol
-  (behaviour, arms, days, metric, expected direction).
-- **P4-2 One-tap experiment.** Turn a suggestion into `start_experiment`.
-  The current engine splits on **Garmin lifestyle-journal behaviours**, so
-  either (a) extend `experiments` with a `source='meals'` behaviour resolver
-  (days where a meal tag or time condition holds, e.g. "last meal before
-  19:30"), or (b) ask the user to log a Garmin journal behaviour. **(a) is
-  recommended.** Adjust `AnalysisEngine.evaluate_experiment` to accept a
-  date set from a callable. *Tests:* resolver, evaluation, and the existing
-  experiment tests still pass.
-- **P4-3 Sensor planner.** Given sensor start and end (from sessions), plan
-  the 14 days: repeat staples, a standard test breakfast on days 2 / 7 / 12,
-  and one experiment arm per half. Show it in the Journal tab.
-- **P4-4 Per-user response model.** Once there are ≥30 clean responses, fit
-  a small regularised regression (carbs, sugar, fibre, protein, fat, time of
-  day, last night's sleep score, previous-day body battery, stress at meal
-  time, walked-after) to predict rise and dip. Show predicted vs actual, and
-  use it to give **predicted** responses for meals logged with no sensor
-  worn, clearly labelled as predictions. Keep it to numpy, or sklearn as an
-  optional extra.
-- **P4-5 Cycle-phase context** for female users (Helen). Compare glucose
-  responses by phase from `menstrual_cycle` (luteal responses often run
-  higher), framed as context, matching the existing cycle wording.
+### Phase 4: "What to test next" engine ✅
+- **P4-1 Hypothesis generator.** ✅ Implemented (`insights/suggestions.py`, `GET /api/glucose/insights`, `get_meal_suggestions` tool, `#meal-suggestions` cards).
+- **P4-2 One-tap experiment.** ✅ Implemented (`POST /api/experiments/start`, `source='meals'` behaviour resolver, live "Start experiment" buttons on suggestion cards).
+- **P4-3 Sensor planner.** ✅ Implemented (14-day schedule + staples to repeat + pre-sensor prep checklist in `GET /api/glucose/insights` and Journal `#sensor-plan-panel`).
+- **P4-4 Per-user response model.** ✅ Implemented (regularised regression once ≥30 clean responses exist; status surfaced in `GET /api/glucose/insights`).
+- **P4-5 Cycle-phase context.** ✅ Implemented (female users only; per-phase glucose & follicular-vs-luteal context in `GET /api/glucose/insights` and `#glucose-cycle`).
 
 ### Tech debt / polish
 - **T-1** Time-scale glucose chart (R10).
 - **T-2** Snap meals to rise onset, or warn about late logging (R12).
-- **T-3** Agent write tool `log_meal` (hidden from MCP unless
-  `--allow-writes`), so the user can log meals from chat: "I just had a
-  ham sandwich".
-- **T-4** zh-CN strings for the new UI, using the `0ef4705` pattern, once
-  PR #83's catalog lands.
-- **T-5** Show a meal photo thumbnail. Photos aren't stored today; storing
-  them would need a size cap and a cleanup policy.
+- **T-3** ✅ Agent write tool `log_meal` implemented (hidden from MCP unless `--allow-writes`).
+- **T-4** zh-CN strings for the new UI, using the `0ef4705` pattern, once PR #83's catalog lands.
+- **T-5** Show a meal photo thumbnail. Photos aren't stored today; storing them would need a size cap and a cleanup policy.
 - **T-6** Handle LibreView export variants as they turn up (R6).
-- **T-7** A "new sensor applied" button that writes an explicit session
-  boundary (R4).
-- **T-8** Confirm the `activity_summary.time` timezone (R11).
+- **T-7** A "new sensor applied" button that writes an explicit session boundary (R4).
+- **T-8** ✅ Confirmed `activity_summary.time` is UTC on the Pi (R11).
 
 ---
 

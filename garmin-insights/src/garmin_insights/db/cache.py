@@ -22,6 +22,10 @@ from garmin_insights.db.sqlite_repo import (
     _SLEEP_COLS as _SLEEP_COLUMN_MAP,
 )
 from garmin_insights.db.memory import MemoryStore
+from garmin_insights.insights.checkins import (
+    SUMMARY_KEYS as CHECKIN_SUMMARY_KEYS,
+    daily_checkin_metrics,
+)
 from garmin_insights.insights.glucose import SUMMARY_KEYS as GLUCOSE_SUMMARY_KEYS
 from garmin_insights.insights.glucose import daily_metrics as glucose_daily_metrics
 from garmin_insights.insights.meals import daily_meal_metrics
@@ -161,6 +165,12 @@ class CacheBuilder:
             logger.debug("Meal metrics failed for %s..%s: %s", start, end, e)
             meals_by_day = {}
 
+        try:
+            checkins_by_day = daily_checkin_metrics(repo.db_path, start, end)
+        except Exception as e:
+            logger.debug("Check-in metrics failed for %s..%s: %s", start, end, e)
+            checkins_by_day = {}
+
         lj = repo.query_lifestyle_journal(start, end)
         lj_by_day: dict[str, list[pd.Series]] = {}
         if not lj.empty and "date" in lj.columns:
@@ -179,6 +189,7 @@ class CacheBuilder:
             "scale": scale_by_day,
             "glucose": glucose_by_day,
             "meals": meals_by_day,
+            "checkins": checkins_by_day,
             "lj": lj_by_day,
         }
 
@@ -293,6 +304,11 @@ class CacheBuilder:
 
         # -- Meal log (count, carbs, first/last meal time) --
         summary.update(data.get("meals", {}).get(date) or {})
+
+        # -- Subjective check-ins (energy / afternoon energy) --
+        for key, val in (data.get("checkins", {}).get(date) or {}).items():
+            if key in CHECKIN_SUMMARY_KEYS:
+                summary[key] = val
 
         # -- LifestyleJournal --
         lifestyle: dict[str, Any] = {}

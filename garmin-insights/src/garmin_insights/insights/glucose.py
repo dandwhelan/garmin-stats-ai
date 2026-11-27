@@ -26,6 +26,7 @@ physiology and the sensor reads ~±10 % against blood, worse at the low end.
 
 from __future__ import annotations
 
+import copy
 import csv
 import io
 import logging
@@ -100,6 +101,104 @@ def to_mmol(mg_dl: float) -> float:
 
 def to_mgdl(mmol: float) -> float:
     return mmol * MGDL_PER_MMOL
+
+
+def normalise_units(units: str | None) -> str:
+    """Return canonical display label: ``'mg/dL'`` or ``'mmol/L'``."""
+    return "mg/dL" if (units or "").strip().lower() in ("mgdl", "mg/dl") else "mmol/L"
+
+
+def _add_mgdl_keys(d: dict[str, Any]) -> None:
+    """Attach ``*_mgdl`` / ``*_mgdl_h`` counterparts beside ``*_mmol`` keys in place.
+
+    Internal ``*_mmol`` keys remain untouched so they never misstate their unit,
+    while mg/dL values are immediately available to API clients and LLM tools.
+    """
+    for k, v in list(d.items()):
+        if k == "tight_range_mmol":
+            continue
+        if k.endswith("_mmol_h"):
+            dst = k[:-7] + "_mgdl_h"
+            if v is None:
+                d[dst] = None
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                d[dst] = round(float(v) * MGDL_PER_MMOL, 1)
+        elif k.endswith("_mmol"):
+            dst = k[:-5] + "_mgdl"
+            if v is None:
+                d[dst] = None
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                d[dst] = round(float(v) * MGDL_PER_MMOL, 0)
+            elif isinstance(v, list):
+                d[dst] = [
+                    round(float(x) * MGDL_PER_MMOL, 0)
+                    for x in v
+                    if isinstance(x, (int, float)) and not isinstance(x, bool)
+                ]
+
+
+def convert_glucose_summary(payload: dict[str, Any], units: str | None) -> dict[str, Any]:
+    """Convert a ``glucose.summary()`` (or agent tool) payload for display units.
+
+    Always returns a deep copy with canonical ``units`` (``'mmol/L'`` or ``'mg/dL'``).
+    When ``mg/dL``, converts chart ``series[].v`` to mg/dL, sets ``tight_range``
+    and ``tight_range_mgdl`` to ``[70.0, 140.0]``, adds ``display_factor``, and
+    adds matching ``*_mgdl`` keys (plus ``window.display_mean`` and
+    ``intraday.mgdl_by_time`` when present) without falsifying ``*_mmol`` keys.
+    """
+    unit_label = normalise_units(units)
+    out = copy.deepcopy(payload)
+    out["units"] = unit_label
+    if unit_label != "mg/dL":
+        if "tight_range_mmol" in out and "tight_range" not in out:
+            out["tight_range"] = list(out["tight_range_mmol"])
+        return out
+
+    out["display_factor"] = MGDL_PER_MMOL
+    if "tight_range_mmol" in out:
+        out["tight_range_mgdl"] = [70.0, 140.0]
+        out["tight_range"] = [70.0, 140.0]
+    if isinstance(out.get("window"), dict):
+        _add_mgdl_keys(out["window"])
+        if "mean_mgdl" in out["window"]:
+            out["window"]["display_mean"] = out["window"]["mean_mgdl"]
+    if isinstance(out.get("days"), dict):
+        for day_vals in out["days"].values():
+            if isinstance(day_vals, dict):
+                _add_mgdl_keys(day_vals)
+    if isinstance(out.get("series"), list):
+        for pt in out["series"]:
+            if isinstance(pt, dict) and isinstance(pt.get("v"), (int, float)) and not isinstance(pt.get("v"), bool):
+                pt["v"] = round(float(pt["v"]) * MGDL_PER_MMOL, 0)
+    if isinstance(out.get("intraday"), dict):
+        intra = out["intraday"]
+        if isinstance(intra.get("mmol_by_time"), dict):
+            intra["mgdl_by_time"] = {
+                t: round(float(v) * MGDL_PER_MMOL, 0)
+                for t, v in intra["mmol_by_time"].items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            }
+    return out
+
+
+def convert_meals_payload(payload: dict[str, Any], units: str | None) -> dict[str, Any]:
+    """Attach canonical ``units`` and, for ``mg/dL``, ``*_mgdl`` equivalents on a
+    ``meals.analyse()`` payload without mutating the input."""
+    unit_label = normalise_units(units)
+    out = copy.deepcopy(payload)
+    out["units"] = unit_label
+    if unit_label != "mg/dL":
+        return out
+    for m in out.get("meals") or []:
+        if isinstance(m, dict) and isinstance(m.get("response"), dict):
+            _add_mgdl_keys(m["response"])
+    for f in out.get("foods") or []:
+        if isinstance(f, dict):
+            _add_mgdl_keys(f)
+    for r in out.get("unlogged_rises") or []:
+        if isinstance(r, dict):
+            _add_mgdl_keys(r)
+    return out
 
 
 def _utc_iso(ts: datetime) -> str:

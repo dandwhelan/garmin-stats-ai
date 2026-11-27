@@ -20,7 +20,7 @@
       document.documentElement.dataset.themePref = pref;
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261121b" />
+  <link rel="stylesheet" href="/static/style.css?v=20261127a" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -157,6 +157,17 @@
       </div>
       <div class="chart-container">
         <canvas id="trend-chart"></canvas>
+      </div>
+    </section>
+
+    <section class="chart-section" id="peak-time-section" style="display:none">
+      <div class="chart-header">
+        <h2>Peak Time of Day <span class="info-icon" tabindex="0">i<span class="info-tooltip"><b>[Tier B]</b> Hourly composite readiness index (0–100) across waking hours, blending your own Garmin autonomic strain (inverted), Body Battery, subjective energy check-ins and CGM time-in-range when available. Each signal is z-scored against your personal history; the shaded band shows the 95% confidence interval across days. Personal pattern only, not a clinical score.</span></span></h2>
+        <span class="chart-sub" id="peak-time-sub">Hourly composite index from stress, Body Battery, energy check-ins &amp; glucose stability</span>
+      </div>
+      <div id="peak-time-badges" class="peak-time-badges"></div>
+      <div class="chart-container">
+        <canvas id="peak-time-chart"></canvas>
       </div>
     </section>
 
@@ -310,6 +321,11 @@
       <div id="meal-foods" class="meal-foods"></div>
       <div id="meal-table" class="meal-table-wrap"></div>
       <div id="meal-unlogged" class="meal-unlogged"></div>
+      <div id="meal-sluggishness" class="meal-subblock" hidden></div>
+      <div id="meal-tod" class="meal-subblock" hidden></div>
+      <div id="meal-late-sleep" class="meal-subblock" hidden></div>
+      <div id="meal-suggestions" class="meal-subblock" hidden></div>
+      <div id="glucose-cycle" class="meal-subblock" hidden></div>
     </section>
 
     <section class="chart-section" id="scale-detail-section" style="display:none">
@@ -926,6 +942,46 @@
           <span id="journal-status" class="journal-status"></span>
         </div>
 
+        <div id="checkin-nudge" class="nudge-banner" hidden>
+          <span id="checkin-nudge-text"></span>
+          <button id="checkin-nudge-btn" class="secondary-btn" type="button">Log check-in</button>
+        </div>
+
+        <div class="checkin-form" id="checkin-form">
+          <h2>Energy &amp; Focus Check-in <span class="info-icon" tabindex="0">i<span class="info-tooltip"><b>[Tier B]</b> Quick 1–5 subjective check-in — especially useful 2–3 h after a meal to link post-meal glucose dips with afternoon sluggishness (Wyatt 2021, PREDICT 2), and across the day to sharpen your personal Peak Time of Day curve.</span></span></h2>
+          <div class="meal-row">
+            <label>When <input type="datetime-local" id="checkin-time"></label>
+            <label class="meal-desc">Note (optional) <input type="text" id="checkin-note" maxlength="200" placeholder="e.g. Post-lunch dip, sharp focus after walk"></label>
+          </div>
+          <div class="checkin-sliders">
+            <label class="checkin-slider-row">
+              <span>Energy</span>
+              <input type="range" id="checkin-energy" min="1" max="5" step="1" value="3">
+              <strong id="checkin-energy-val">3 / 5</strong>
+            </label>
+            <label class="checkin-slider-row">
+              <span>Focus</span>
+              <input type="range" id="checkin-focus" min="1" max="5" step="1" value="3">
+              <strong id="checkin-focus-val">3 / 5</strong>
+            </label>
+            <label class="checkin-slider-row">
+              <span>Hunger</span>
+              <input type="range" id="checkin-hunger" min="1" max="5" step="1" value="3">
+              <strong id="checkin-hunger-val">3 / 5</strong>
+            </label>
+            <label class="checkin-slider-row">
+              <span>Mood</span>
+              <input type="range" id="checkin-mood" min="1" max="5" step="1" value="3">
+              <strong id="checkin-mood-val">3 / 5</strong>
+            </label>
+          </div>
+          <div class="journal-actions">
+            <button id="checkin-save" class="primary-btn" type="button">Save check-in</button>
+            <span id="checkin-status" class="journal-status"></span>
+          </div>
+          <div id="checkin-list" class="meal-list"></div>
+        </div>
+
         <div class="meal-form" id="meal-form">
           <h2>Log a Meal <span class="info-icon" tabindex="0">i<span class="info-tooltip">Log what you ate and when. <b>Photo</b> asks Claude to estimate the portions and macros (check and correct them before saving). <b>Barcode</b> looks the product up on Open Food Facts (enter the grams you ate). Tap a recent meal to log it again &mdash; repeating the same meals is what makes the food ranking trustworthy, because one serving&rsquo;s glucose response varies a lot day to day.</span></span></h2>
           <div id="meal-staples" class="meal-staples"></div>
@@ -967,6 +1023,8 @@
             <span id="glucose-import-status" class="journal-status"></span>
           </div>
         </div>
+
+        <div class="sensor-plan" id="sensor-plan-panel" hidden></div>
 
         <div class="weighin-form" id="weighin-form">
           <h2>Log a Weigh-in <span class="info-icon" tabindex="0">i<span class="info-tooltip">Uploads straight to <b>your Garmin Connect account</b> using the same login the fetcher already holds — nothing goes through a third-party service. The reading syncs back onto the dashboard after your watch next syncs (often an hour or more). Only weight is required; fill in whatever your scale shows.</span></span></h2>
@@ -1081,6 +1139,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=20261121b"></script>
+  <script src="/static/app.js?v=20261127a"></script>
 </body>
 </html>
