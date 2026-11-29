@@ -186,7 +186,9 @@ def hourly_intraday_digest(df: pd.DataFrame, date: str, agg: str = "mean") -> di
     idx = pd.to_datetime(df.index)
     if getattr(idx, "tz", None) is None:
         idx = idx.tz_localize("UTC")
-    local = idx.tz_convert(datetime.now().astimezone().tzinfo)
+    from garmin_insights.insights.overnight import _system_zone
+    tz = _system_zone() or datetime.now().astimezone().tzinfo
+    local = idx.tz_convert(tz)
     frame = pd.DataFrame(
         {"value": pd.to_numeric(df["value"], errors="coerce").values}, index=local
     ).dropna()
@@ -358,10 +360,29 @@ class QueryToolHandler:
         repo: SqliteRepo,
         memory: MemoryStore,
         analysis: AnalysisEngine,
+        settings: Any | None = None,
+        biological_sex: str | None = None,
+        glucose_units: str | None = None,
     ) -> None:
         self._repo = repo
         self._memory = memory
         self._analysis = analysis
+        self._settings = settings
+        if biological_sex is not None:
+            self._biological_sex: str | None = biological_sex
+        elif settings is not None:
+            self._biological_sex = getattr(settings, "biological_sex", None) or None
+        else:
+            self._biological_sex = None
+        if glucose_units is not None:
+            self._glucose_units: str = glucose_units
+        elif settings is not None:
+            self._glucose_units = (
+                getattr(settings, "normalised_glucose_units", None)
+                or getattr(settings, "glucose_units", "mmol")
+            )
+        else:
+            self._glucose_units = "mmol"
         # Dashboard analytics services, built lazily on first use — most chat
         # turns never touch them, and constructing them here would couple every
         # agent start-up to the web package.
@@ -526,6 +547,193 @@ class QueryToolHandler:
         if not readings:
             return json.dumps({"message": "No scale readings found in this range"})
         return json.dumps(_clean_records(readings))
+
+    def get_glucose_data(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        intraday_date: str | None = None,
+    ) -> str:
+        """CGM (FreeStyle Libre) glucose: per-day metrics + optional intraday curve.
+
+        Daily metrics exclude the first 24 h of each sensor and overnight
+        compression lows (both artefacts, not physiology). ``intraday_date``
+        adds that local day's curve at 15-minute resolution.
+        """
+        from garmin_insights.insights import glucose
+
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        if not start_date:
+            start_date = (datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=14)).strftime("%Y-%m-%d")
+        try:
+            result = glucose.summary(self._repo.db_path, start_date, end_date, include_series=False)
+        except Exception as e:
+            logger.error("glucose summary failed: %s", e)
+            return json.dumps({"error": f"glucose summary failed: {e}"})
+        if not result.get("available"):
+            return json.dumps({
+                "available": False,
+                "message": "No CGM glucose readings in this range (no sensor worn, "
+                           "or NIGHTSCOUT_URL / LibreView import not set up).",
+            })
+        if intraday_date:
+            df = glucose.load_flagged(self._repo.db_path, intraday_date, intraday_date)
+            if not df.empty:
+                series = glucose.intraday_series(df)
+                # 15-min digest keeps a whole day around ~100 points.
+                digest = {}
+                for p in series:
+                    hhmm = p["t"][11:16]
+                    if hhmm[3:] in ("00", "15", "30", "45") or p.get("f"):
+                        digest[hhmm] = p["v"] if not p.get("f") else f"{p['v']} ({p['f']})"
+                result["intraday"] = {"date": intraday_date, "mmol_by_time": digest}
+        result = glucose.convert_glucose_summary(result, self._glucose_units)
+        return json.dumps(_round_floats(result), default=str)
+
+    def get_meal_responses(self, start_date: str | None = None, end_date: str | None = None) -> str:
+        """Logged meals with their CGM glucose responses + per-food medians."""
+        from garmin_insights.insights import glucose, meals
+
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        if not start_date:
+            start_date = (datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=14)).strftime("%Y-%m-%d")
+        try:
+            result = meals.analyse(self._repo.db_path, start_date, end_date)
+        except Exception as e:
+            logger.error("meal analysis failed: %s", e)
+            return json.dumps({"error": f"meal analysis failed: {e}"})
+        if not result["meals"]:
+            return json.dumps({"message": "No meals logged in this range."})
+        for m in result["meals"]:
+            for k in ("id", "date", "source", "created_at"):
+                m.pop(k, None)
+        result = glucose.convert_meals_payload(result, self._glucose_units)
+        return json.dumps(_round_floats(result), default=str)
+
+    def get_checkins(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> str:
+        """Subjective energy/focus/hunger/mood check-ins plus any pending post-meal nudge."""
+        from garmin_insights.insights import checkins
+
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        if not start_date:
+            start_date = (datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=14)).strftime("%Y-%m-%d")
+        try:
+            rows = checkins.get_checkins(self._repo.db_path, start_date, end_date)
+            nudge = checkins.pending_meal_nudge(self._repo.db_path)
+        except Exception as e:
+            logger.error("checkins query failed: %s", e)
+            return json.dumps({"error": f"checkins query failed: {e}"})
+        return json.dumps(_round_floats({
+            "start": start_date,
+            "end": end_date,
+            "checkins": rows,
+            "pending_nudge": nudge,
+        }), default=str)
+
+    def get_peak_time_of_day(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> str:
+        """Personal hourly energy/performance curve across waking hours (06:00-23:00)."""
+        from garmin_insights.insights import peak_time
+
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        if not start_date:
+            start_date = (datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=30)).strftime("%Y-%m-%d")
+        try:
+            result = peak_time.compute_peak_time_profile(self._repo.db_path, start_date, end_date)
+        except Exception as e:
+            logger.error("peak_time profile failed: %s", e)
+            return json.dumps({"error": f"peak_time profile failed: {e}"})
+        return json.dumps(_round_floats(result), default=str)
+
+    def get_meal_suggestions(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> str:
+        """Personalised meal/metabolic suggestions, late-meal sleep analysis, sensor plan, and cycle context."""
+        from garmin_insights.insights import meals, suggestions
+
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        if not start_date:
+            start_date = (datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=30)).strftime("%Y-%m-%d")
+        db = self._repo.db_path
+        try:
+            result = {
+                "suggestions": suggestions.generate_suggestions(
+                    db, start_date, end_date, biological_sex=self._biological_sex
+                ),
+                "late_meals": meals.late_meal_sleep_analysis(db, start_date, end_date),
+                "sensor_plan": suggestions.sensor_plan(db),
+                "cycle": suggestions.cycle_glucose_context(
+                    db, start_date, end_date, biological_sex=self._biological_sex
+                ),
+            }
+        except Exception as e:
+            logger.error("meal suggestions failed: %s", e)
+            return json.dumps({"error": f"meal suggestions failed: {e}"})
+        return json.dumps(_round_floats(result), default=str)
+
+    def log_meal(
+        self,
+        description: str,
+        eaten_at: str | None = None,
+        carbs_g: float | None = None,
+        sugar_g: float | None = None,
+        protein_g: float | None = None,
+        fat_g: float | None = None,
+        fibre_g: float | None = None,
+        kcal: float | None = None,
+        tags: list[str] | None = None,
+    ) -> str:
+        """Save a meal to the food log and attach a predicted glucose response when enough history exists."""
+        from garmin_insights.insights import meals, suggestions
+
+        ts = eaten_at or datetime.now().strftime("%Y-%m-%dT%H:%M")
+        meal_input: dict[str, Any] = {
+            "description": description,
+            "eaten_at": ts,
+            "carbs_g": carbs_g,
+            "sugar_g": sugar_g,
+            "protein_g": protein_g,
+            "fat_g": fat_g,
+            "fibre_g": fibre_g,
+            "kcal": kcal,
+            "tags": tags,
+            "source": "manual",
+        }
+        try:
+            meal_id = meals.save_meal(self._repo.db_path, meal_input)
+        except ValueError as e:
+            return json.dumps({"error": str(e)})
+        except Exception as e:
+            logger.error("log_meal failed: %s", e)
+            return json.dumps({"error": f"log_meal failed: {e}"})
+
+        saved = meals.get_meal(self._repo.db_path, meal_id) or {
+            "id": meal_id,
+            "description": description,
+            "eaten_at": ts,
+        }
+        payload: dict[str, Any] = {"saved": True, "meal": saved}
+        try:
+            pred = suggestions.fit_and_predict_meal_response(self._repo.db_path, target_meal=saved)
+            if pred.get("available") and pred.get("prediction"):
+                payload["prediction"] = pred["prediction"]
+        except Exception as e:
+            logger.debug("meal response prediction skipped: %s", e)
+        return json.dumps(_round_floats(payload), default=str)
 
     def get_training_readiness(self, start_date: str, end_date: str) -> str:
         df = self._repo.query_training_readiness(start_date, end_date)
@@ -1000,12 +1208,19 @@ class QueryToolHandler:
         expected_direction: str = "increase",
         lag_days: int = 1,
         min_days_per_arm: int = 5,
+        source: str = "lifestyle",
     ) -> str:
-        """Register an n-of-1 experiment tying a lifestyle behaviour to a metric."""
+        """Register an n-of-1 experiment tying a lifestyle or meal behaviour to a metric."""
         direction = (expected_direction or "").strip().lower()
         if direction not in ("increase", "decrease"):
             return json.dumps({
                 "error": "expected_direction must be 'increase' or 'decrease'.",
+            })
+
+        src = (source or "lifestyle").strip().lower()
+        if src not in ("lifestyle", "meals"):
+            return json.dumps({
+                "error": "source must be 'lifestyle' or 'meals'.",
             })
 
         known = self._known_metric_names()
@@ -1031,24 +1246,27 @@ class QueryToolHandler:
                          f"(status: {existing.get('status')}). Choose a different name.",
             })
 
-        # Resolve the behaviour against what's been logged; warn (don't fail)
-        # when it hasn't been logged yet so the user can start before day one.
-        canonical = self._analysis.find_matching_behavior(
-            behavior, list(self._behaviors_seen(90))
-        )
-        resolved = canonical or behavior
         warning = None
-        if not canonical:
-            warning = (
-                f"behavior not yet logged — log '{behavior}' in the Garmin Connect "
-                "lifestyle journal on days you do it, and skip logging on days you don't"
+        if src == "meals":
+            resolved = behavior
+        else:
+            # Resolve the behaviour against what's been logged; warn (don't fail)
+            # when it hasn't been logged yet so the user can start before day one.
+            canonical = self._analysis.find_matching_behavior(
+                behavior, list(self._behaviors_seen(90))
             )
+            resolved = canonical or behavior
+            if not canonical:
+                warning = (
+                    f"behavior not yet logged — log '{behavior}' in the Garmin Connect "
+                    "lifestyle journal on days you do it, and skip logging on days you don't"
+                )
 
         try:
             self._memory.create_experiment(
                 name=name, hypothesis=hypothesis, behavior=resolved, metric=metric,
                 expected_direction=direction, lag_days=int(lag_days),
-                min_days_per_arm=int(min_days_per_arm),
+                min_days_per_arm=int(min_days_per_arm), source=src,
             )
         except sqlite3.IntegrityError:
             return json.dumps({
@@ -1058,12 +1276,20 @@ class QueryToolHandler:
         lag_txt = ("compared same-day" if int(lag_days) == 0
                    else f"paired with the metric {int(lag_days)} day(s) later "
                         "(the night it affects)")
-        protocol = (
-            f"Log '{resolved}' in the Garmin Connect lifestyle journal every day it "
-            f"happens, and leave it unlogged on days it doesn't. Aim for at least "
-            f"{int(min_days_per_arm)} days with and {int(min_days_per_arm)} days without, "
-            f"then evaluate after ~2-3 weeks. Each behaviour day is {lag_txt}."
-        )
+        if src == "meals":
+            protocol = (
+                f"Log your meals consistently so days matching '{resolved}' can be "
+                f"compared against other logged days (unlogged days are excluded). "
+                f"Aim for at least {int(min_days_per_arm)} days in each arm, then "
+                f"evaluate after ~2-3 weeks. Each day is {lag_txt}."
+            )
+        else:
+            protocol = (
+                f"Log '{resolved}' in the Garmin Connect lifestyle journal every day it "
+                f"happens, and leave it unlogged on days it doesn't. Aim for at least "
+                f"{int(min_days_per_arm)} days with and {int(min_days_per_arm)} days without, "
+                f"then evaluate after ~2-3 weeks. Each behaviour day is {lag_txt}."
+            )
         payload: dict[str, Any] = {
             "created": True,
             "experiment": _round_floats(self._memory.get_experiment(name)),
@@ -1118,9 +1344,20 @@ class QueryToolHandler:
         start_date = str(row.get("started_at", ""))[:10]
         expected_direction = row.get("expected_direction") or "increase"
 
+        date_resolver = None
+        if row.get("source") == "meals":
+            from garmin_insights.insights import suggestions
+
+            db_path = self._repo.db_path if self._repo is not None else self._memory.db_path
+            behavior_spec = row["behavior"]
+            date_resolver = lambda s, e: suggestions.resolve_meal_behavior_dates(
+                db_path, behavior_spec, s, e
+            )
+
         result = self._analysis.evaluate_experiment(
             row["behavior"], row["metric"], start_date,
             lag_days=lag_days, min_days_per_arm=min_days,
+            date_resolver=date_resolver,
         )
         if result is None:
             return json.dumps({
@@ -1849,6 +2086,17 @@ def get_all_tools_anthropic(handler: QueryToolHandler) -> list[dict]:
                         "type": "integer",
                         "description": "Minimum behaviour-days AND non-behaviour-days needed before a verdict is trustworthy. Default 5.",
                     },
+                    "source": {
+                        "type": "string",
+                        "enum": ["lifestyle", "meals"],
+                        "description": (
+                            "Where the behaviour is resolved from: 'lifestyle' (Garmin Connect "
+                            "lifestyle journal, default) or 'meals' (meal-log specs such as "
+                            "'last_meal_before:19:30', 'tag:walked after', "
+                            "'breakfast_high_protein', 'carbs_under:50', 'fibre_at_least:8', "
+                            "'swap:<food>')."
+                        ),
+                    },
                 },
                 "required": ["name", "hypothesis", "behavior", "metric"],
             },
@@ -1908,6 +2156,56 @@ def get_all_tools_anthropic(handler: QueryToolHandler) -> list[dict]:
             },
         },
         {
+            "name": "get_glucose_data",
+            "description": (
+                "Continuous glucose monitor (FreeStyle Libre CGM) data, in mmol/L. "
+                "Per local day: mean, SD, CV%, time in the non-diabetic tight range "
+                "3.9-7.8 (glucose_tir_pct), % above/below it, min/max, overnight "
+                "mean (00-06h) and a pre-dawn fasting proxy (04-06h), plus sensor "
+                "coverage. The first 24 h of each sensor and overnight COMPRESSION "
+                "LOWS (lying on the sensor arm) are excluded as artefacts. Pass "
+                "intraday_date to get that day's curve at 15-min resolution, e.g. "
+                "to look at the rise after a meal noted in the journal. The sensor "
+                "reads interstitial fluid ~5-15 min behind blood with roughly ±10% "
+                "error (worse when low): describe glucose as a personal trend vs "
+                "the user's own data, never as a diabetes / prediabetes finding. "
+                "Defaults to the last 14 days. Returns available:false when no "
+                "sensor data exists."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "start_date": {**_DATE_PROP, "description": "Start date YYYY-MM-DD. Defaults to 14 days before end_date."},
+                    "end_date": {**_DATE_PROP, "description": "End date YYYY-MM-DD. Defaults to today."},
+                    "intraday_date": {**_DATE_PROP, "description": "Optional local day (YYYY-MM-DD) to include the 15-min glucose curve for."},
+                },
+            },
+        },
+        {
+            "name": "get_meal_responses",
+            "description": (
+                "Meals the user logged (local time, description, macros, food-type "
+                "tags) with each meal's CGM glucose response: baseline (30 min "
+                "before), rise_mmol and time_to_peak_min within 2 h, iauc_mmol_h "
+                "(area above baseline 0-2 h), and dip_mmol — how far glucose fell "
+                "BELOW baseline 2-4 h later (post-meal dips predict hunger and "
+                "energy slumps, Wyatt 2021). flags: overlap (another meal within "
+                "2 h), exercise (activity during the rise), partial (sensor gaps) "
+                "— treat flagged responses as confounded. 'foods' gives per-"
+                "description medians; only reliable=true (3+ clean servings) "
+                "supports a food-level conclusion, because the same meal varies a "
+                "lot day to day. 'unlogged_rises' are daytime glucose rises with no "
+                "meal logged (possible missed log). Defaults to the last 14 days."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "start_date": {**_DATE_PROP, "description": "Start date YYYY-MM-DD. Defaults to 14 days before end_date."},
+                    "end_date": {**_DATE_PROP, "description": "End date YYYY-MM-DD. Defaults to today."},
+                },
+            },
+        },
+        {
             "name": "get_overnight_physiology",
             "description": (
                 "Per-night SHAPE of the overnight series, which the sleep "
@@ -1940,6 +2238,96 @@ def get_all_tools_anthropic(handler: QueryToolHandler) -> list[dict]:
                         "description": "How many recent nights to return in full (1-30). Default 7.",
                     },
                 },
+            },
+        },
+        {
+            "name": "get_checkins",
+            "description": (
+                "Retrieve subjective 1-5 energy, focus, hunger, and mood check-ins "
+                "logged by the user, plus any pending_nudge if a recent meal (2-3.5 h "
+                "ago) has not been checked in on yet. Use to test post-meal glucose "
+                "dips and afternoon slumps against how the user actually felt. "
+                "Defaults to the last 14 days."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "start_date": {**_DATE_PROP, "description": "Start date YYYY-MM-DD. Defaults to 14 days before end_date."},
+                    "end_date": {**_DATE_PROP, "description": "End date YYYY-MM-DD. Defaults to today."},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "get_peak_time_of_day",
+            "description": (
+                "Personal hourly energy/performance profile across waking hours "
+                "(06:00-23:00), blending subjective check-in energy, CGM glucose "
+                "stability, Garmin intraday stress, and detrended Body Battery into "
+                "a 0-100 index with 95% confidence intervals plus detected 2-hour "
+                "peak and slump windows. Defaults to the last 30 days."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "start_date": {**_DATE_PROP, "description": "Start date YYYY-MM-DD. Defaults to 30 days before end_date."},
+                    "end_date": {**_DATE_PROP, "description": "End date YYYY-MM-DD. Defaults to today."},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "get_meal_suggestions",
+            "description": (
+                "Personalised metabolic insights and testable N-of-1 meal/timing "
+                "suggestions ranked from the user's own history, together with "
+                "late-meal vs next-night sleep analysis, the active 14-day CGM "
+                "sensor plan, and menstrual-cycle glucose context (when applicable). "
+                "Each suggestion includes a runnable protocol for start_experiment "
+                "with source='meals'. Defaults to the last 30 days."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "start_date": {**_DATE_PROP, "description": "Start date YYYY-MM-DD. Defaults to 30 days before end_date."},
+                    "end_date": {**_DATE_PROP, "description": "End date YYYY-MM-DD. Defaults to today."},
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "log_meal",
+            "description": (
+                "Record a meal in the user's food log (local time, description, "
+                "optional macros and tags) so it can be paired with CGM glucose "
+                "responses and sleep outcomes. Defaults eaten_at to now in local "
+                "time. Returns the saved meal plus a predicted glucose response "
+                "once the user has >=30 clean historical meals."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "description": {
+                        "type": "string",
+                        "description": "Short meal description (e.g. 'Porridge with banana and berries').",
+                    },
+                    "eaten_at": {
+                        "type": "string",
+                        "description": "Local ISO datetime YYYY-MM-DDTHH:MM. Defaults to current local time.",
+                    },
+                    "carbs_g": {"type": "number", "description": "Carbohydrates in grams."},
+                    "sugar_g": {"type": "number", "description": "Sugars in grams."},
+                    "protein_g": {"type": "number", "description": "Protein in grams."},
+                    "fat_g": {"type": "number", "description": "Fat in grams."},
+                    "fibre_g": {"type": "number", "description": "Fibre in grams."},
+                    "kcal": {"type": "number", "description": "Energy in kcal."},
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional lower-case tags (e.g. ['walked after', 'wholegrain']).",
+                    },
+                },
+                "required": ["description"],
             },
         },
     ]

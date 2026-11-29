@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import Generator
 
 import anthropic
+import requests
 
 from garmin_insights.config import Settings, get_settings
 from garmin_insights.db.sqlite_repo import SqliteRepo
@@ -35,6 +36,103 @@ from garmin_insights.tools.query_tools import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+_GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset({
+    "$schema", "additionalProperties", "default", "examples", "title", "exclusiveMinimum", "exclusiveMaximum",
+})
+_GEMINI_EFFORT_MAP = {
+    "low": "LOW",
+    "medium": "MEDIUM",
+    "high": "HIGH",
+    "xhigh": "HIGH",
+    "max": "HIGH",
+}
+
+
+def _clean_gemini_schema(node):
+    """Recursively convert an Anthropic JSON Schema to Gemini FunctionDeclaration schema."""
+    if not isinstance(node, dict):
+        return node
+    out: dict = {}
+    for k, v in node.items():
+        if k in _GEMINI_UNSUPPORTED_SCHEMA_KEYS:
+            continue
+        if k == "type" and isinstance(v, list):
+            non_null = [t for t in v if t != "null"]
+            out["type"] = non_null[0] if non_null else "string"
+            if "null" in v:
+                out["nullable"] = True
+        elif k == "properties" and isinstance(v, dict):
+            out["properties"] = {pk: _clean_gemini_schema(pv) for pk, pv in v.items()}
+        elif k == "items" and isinstance(v, dict):
+            out["items"] = _clean_gemini_schema(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _anthropic_tools_to_gemini(tools: list[dict]) -> list[dict]:
+    """Convert Anthropic tool definitions to Gemini ``functionDeclarations``."""
+    decls = []
+    for t in tools:
+        schema = _clean_gemini_schema(t.get("input_schema") or {"type": "object", "properties": {}})
+        decl: dict = {
+            "name": t["name"],
+            "description": t.get("description", ""),
+        }
+        # Gemini rejects empty object parameters when properties is empty on some versions;
+        # include parameters only when properties exist.
+        if schema.get("properties"):
+            decl["parameters"] = schema
+        decls.append(decl)
+    return [{"functionDeclarations": decls}]
+
+
+def _history_to_gemini_contents(history: list[dict]) -> list[dict]:
+    """Convert stored session history messages to Gemini ``contents`` format."""
+    contents: list[dict] = []
+    for msg in history:
+        role = "model" if msg.get("role") == "assistant" else "user"
+        raw = msg.get("content")
+        parts: list[dict] = []
+        if isinstance(raw, str):
+            if raw:
+                parts.append({"text": raw})
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    if "text" in item and item.get("type") in (None, "text"):
+                        if item["text"]:
+                            parts.append({"text": str(item["text"])})
+                    elif "functionCall" in item or "functionResponse" in item:
+                        parts.append(item)
+                else:
+                    btype = getattr(item, "type", None)
+                    if btype == "text" and getattr(item, "text", ""):
+                        parts.append({"text": str(item.text)})
+        if parts:
+            contents.append({"role": role, "parts": parts})
+    return contents
+
+
+def _parse_gemini_error(resp: requests.Response) -> str:
+    detail = resp.text[:400]
+    try:
+        detail = resp.json().get("error", {}).get("message") or detail
+    except Exception:
+        pass
+    return f"Gemini API HTTP {resp.status_code}: {detail}"
+
+
+def _gemini_thinking_config(model: str, effort: str | None) -> dict | None:
+    """Return Gemini 3.x ``thinkingConfig`` if appropriate for the model."""
+    m = (model or "").lower()
+    if "gemini-3" in m or "gemini-4" in m:
+        level = _GEMINI_EFFORT_MAP.get((effort or "low").strip().lower(), "LOW")
+        return {"thinkingLevel": level}
+    return None
 
 
 def _model_supports_adaptive(model: str) -> bool:
@@ -140,6 +238,15 @@ trends and correlations, and recall/save context from previous sessions.
   caveats, framing it as the user's own n-of-1 evidence — the strongest form of "your own \
   logs confirm it", but still an association in personal data, not clinical proof. Suggest \
   concluding (conclude=true) only once BOTH arms have enough days.
+- **Glucose (CGM).** When daily summaries carry glucose_* fields the user is wearing a \
+  FreeStyle Libre sensor; get_glucose_data gives per-day metrics and an intraday curve. \
+  Report glucose in the unit given by the tool's `units` field (default mmol/L; non-diabetic \
+  tight range 3.9–7.8 mmol/L / 70–140 mg/dL) against the user's own data, never as a \
+  diabetes or prediabetes finding. Single-meal spikes vary day to day, so only call a food \
+  a pattern once eaten several times. Use get_meal_responses for meal rise/area/dip (a \
+  large 2–4 h dip is the likeliest glucose explanation for a slump), log_meal to record \
+  meals mentioned in chat, get_checkins for energy check-ins, get_peak_time_of_day for \
+  time-of-day patterns, and get_meal_suggestions for personalised lower-spike swaps.
 
 {medical_knowledge}
 """
@@ -282,6 +389,7 @@ class HealthAgent:
             repo=self._repo,
             memory=self._memory,
             analysis=self._analysis,
+            settings=self._settings,
         )
 
         self._client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
@@ -521,10 +629,9 @@ class HealthAgent:
         except Exception as e:
             logger.warning("Cache refresh failed: %s", e)
 
-    def _dispatch_tool_call(self, tool_use_block) -> str:
-        """Execute a tool call and return the result string."""
-        name = tool_use_block.name
-        args = dict(tool_use_block.input) if tool_use_block.input else {}
+    def _dispatch_tool_by_name(self, name: str, args: dict | None) -> str:
+        """Execute a tool call by name and return the result string."""
+        args = dict(args) if args else {}
         logger.info("Tool call: %s(%s)", name, args)
 
         method = getattr(self._tool_handler, name, None)
@@ -538,6 +645,202 @@ class HealthAgent:
         except Exception as e:
             logger.error("Tool %s failed: %s", name, e)
             return json.dumps({"error": f"Tool {name} failed: {str(e)}"})
+
+    def _dispatch_tool_call(self, tool_use_block) -> str:
+        """Execute a tool call and return the result string."""
+        return self._dispatch_tool_by_name(tool_use_block.name, tool_use_block.input)
+
+    def _gemini_system_text(self) -> str:
+        return "\n\n".join(b["text"] for b in self._system_for_call() if b.get("text"))
+
+    def _gemini_payload(
+        self,
+        contents: list[dict],
+        *,
+        effort: str | None = None,
+    ) -> dict:
+        model = self._settings.active_model
+        gen_cfg: dict = {"maxOutputTokens": 16000}
+        tcfg = _gemini_thinking_config(model, effort or self._settings.claude_effort)
+        if tcfg:
+            gen_cfg["thinkingConfig"] = tcfg
+        return {
+            "systemInstruction": {"parts": [{"text": self._gemini_system_text()}]},
+            "contents": contents,
+            "tools": _anthropic_tools_to_gemini(self._tools_cache),
+            "generationConfig": gen_cfg,
+        }
+
+    def _chat_gemini(
+        self,
+        user_message: str,
+        history: list[dict],
+        *,
+        effort: str | None = None,
+    ) -> str:
+        api_key = (self._settings.gemini_api_key or "").strip()
+        if not api_key:
+            return "Error communicating with Gemini: GEMINI_API_KEY is not set."
+        model = self._settings.active_model
+        url = f"{_GEMINI_BASE_URL}/{model}:generateContent"
+        headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+
+        base_len = len(history)
+        history.append({"role": "user", "content": user_message})
+        contents = _history_to_gemini_contents(history)
+
+        for round_num in range(10):
+            try:
+                resp = requests.post(
+                    url,
+                    headers=headers,
+                    json=self._gemini_payload(contents, effort=effort),
+                    timeout=120,
+                )
+                if not resp.ok:
+                    raise RuntimeError(_parse_gemini_error(resp))
+                body = resp.json()
+            except Exception as e:
+                logger.error("Gemini API error: %s", e)
+                del history[base_len:]
+                return f"Error communicating with Gemini: {e}"
+
+            cand = (body.get("candidates") or [{}])[0]
+            parts = (cand.get("content") or {}).get("parts") or []
+            finish = cand.get("finishReason", "")
+
+            fn_calls = [p["functionCall"] for p in parts if isinstance(p, dict) and "functionCall" in p]
+            if fn_calls:
+                # Echo exact model parts (preserving thoughtSignature on Gemini 3.x).
+                contents.append({"role": "model", "parts": parts})
+                fn_responses = []
+                for fc in fn_calls:
+                    name = fc.get("name", "")
+                    args = fc.get("args") or {}
+                    raw_res = self._dispatch_tool_by_name(name, args)
+                    try:
+                        parsed_res = json.loads(raw_res) if isinstance(raw_res, str) else raw_res
+                        if not isinstance(parsed_res, dict):
+                            parsed_res = {"result": parsed_res}
+                    except Exception:
+                        parsed_res = {"result": str(raw_res)}
+                    fn_responses.append({
+                        "functionResponse": {"name": name, "response": parsed_res}
+                    })
+                contents.append({"role": "user", "parts": fn_responses})
+                logger.info("Gemini round %d: dispatched %d tool calls", round_num + 1, len(fn_calls))
+                continue
+
+            text_parts = [
+                p["text"] for p in parts
+                if isinstance(p, dict) and p.get("text") and not p.get("thought")
+            ]
+            text = "\n".join(text_parts) if text_parts else ""
+            if finish == "MAX_TOKENS":
+                text = (text + "\n\n" if text else "") + "_Response truncated (output token limit reached)._"
+            history.append({"role": "assistant", "content": text})
+            return text
+
+        history.append({"role": "assistant", "content": "_Maximum tool-calling rounds reached._"})
+        return "Maximum tool-calling rounds reached. Please try a simpler question."
+
+    def _chat_stream_gemini(
+        self,
+        user_message: str,
+        history: list[dict],
+    ) -> Generator[dict, None, None]:
+        api_key = (self._settings.gemini_api_key or "").strip()
+        if not api_key:
+            yield {"type": "error", "error": "GEMINI_API_KEY is not set"}
+            return
+        model = self._settings.active_model
+        url = f"{_GEMINI_BASE_URL}/{model}:streamGenerateContent"
+        headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+
+        base_len = len(history)
+        history.append({"role": "user", "content": user_message})
+        contents = _history_to_gemini_contents(history)
+        completed = False
+
+        try:
+            for round_num in range(10):
+                round_parts: list[dict] = []
+                text_acc: list[str] = []
+                finish_reason = ""
+                try:
+                    with requests.post(
+                        url,
+                        params={"alt": "sse"},
+                        headers=headers,
+                        json=self._gemini_payload(contents),
+                        stream=True,
+                        timeout=120,
+                    ) as resp:
+                        if not resp.ok:
+                            raise RuntimeError(_parse_gemini_error(resp))
+                        for raw_line in resp.iter_lines(decode_unicode=True):
+                            if not raw_line or not raw_line.startswith("data:"):
+                                continue
+                            data_str = raw_line[5:].strip()
+                            if not data_str or data_str == "[DONE]":
+                                continue
+                            chunk = json.loads(data_str)
+                            cand = (chunk.get("candidates") or [{}])[0]
+                            if cand.get("finishReason"):
+                                finish_reason = cand["finishReason"]
+                            for part in (cand.get("content") or {}).get("parts") or []:
+                                if not isinstance(part, dict):
+                                    continue
+                                round_parts.append(part)
+                                if part.get("text") and not part.get("thought"):
+                                    text_acc.append(part["text"])
+                                    yield {"type": "text", "text": part["text"]}
+                except Exception as e:
+                    logger.error("Gemini stream error: %s", e)
+                    del history[base_len:]
+                    completed = True
+                    yield {"type": "error", "error": str(e)}
+                    return
+
+                fn_calls = [p["functionCall"] for p in round_parts if "functionCall" in p]
+                if fn_calls:
+                    contents.append({"role": "model", "parts": round_parts})
+                    tool_names = []
+                    fn_responses = []
+                    for fc in fn_calls:
+                        name = fc.get("name", "")
+                        args = fc.get("args") or {}
+                        tool_names.append(name)
+                        raw_res = self._dispatch_tool_by_name(name, args)
+                        try:
+                            parsed_res = json.loads(raw_res) if isinstance(raw_res, str) else raw_res
+                            if not isinstance(parsed_res, dict):
+                                parsed_res = {"result": parsed_res}
+                        except Exception:
+                            parsed_res = {"result": str(raw_res)}
+                        fn_responses.append({
+                            "functionResponse": {"name": name, "response": parsed_res}
+                        })
+                    contents.append({"role": "user", "parts": fn_responses})
+                    yield {"type": "tool", "names": tool_names}
+                    logger.info("Gemini stream round %d: dispatched %d tool calls",
+                                round_num + 1, len(fn_calls))
+                    continue
+
+                final_text = "".join(text_acc)
+                if finish_reason == "MAX_TOKENS":
+                    yield {"type": "text", "text": "\n\n_Response truncated (output token limit reached)._"}
+                    final_text += "\n\n_Response truncated (output token limit reached)._"
+                history.append({"role": "assistant", "content": final_text})
+                completed = True
+                return
+
+            history.append({"role": "assistant", "content": "_Maximum tool-calling rounds reached._"})
+            completed = True
+            yield {"type": "text", "text": "\n\n_Maximum tool-calling rounds reached._"}
+        finally:
+            if not completed:
+                del history[base_len:]
 
     @staticmethod
     def _sanitize_truncated_turn(history: list[dict], base_len: int, content) -> None:
@@ -587,6 +890,8 @@ class HealthAgent:
         support output_config.
         """
         history = self._history if history is None else history
+        if getattr(self._settings, "active_provider", "anthropic") == "gemini":
+            return self._chat_gemini(user_message, history, effort=effort)
         # Per-call copy — never mutate the shared _extra_call_params: one
         # agent instance serves concurrent web requests.
         call_params = self._extra_call_params
@@ -669,6 +974,9 @@ class HealthAgent:
         keeps yielding once the next round begins streaming.
         """
         history = self._history if history is None else history
+        if getattr(self._settings, "active_provider", "anthropic") == "gemini":
+            yield from self._chat_stream_gemini(user_message, history)
+            return
         # See chat(): roll back on failure so a dangling user turn can't
         # poison the session history.
         base_len = len(history)
@@ -1018,6 +1326,38 @@ class HealthAgent:
         except Exception as e:
             logger.debug("Portable prompt: activities fetch failed: %s", e)
 
+        # Logged meals + per-meal CGM glucose responses (omitted for non-CGM / no-meal users).
+        meals_snapshot: dict = {}
+        try:
+            from garmin_insights.insights import glucose as _glucose, meals as _meals
+
+            _m_raw = _meals.analyse(self._repo.db_path, start, end)
+            _m_conv = _glucose.convert_meals_payload(
+                _m_raw, getattr(self._settings, "glucose_units", "mmol")
+            )
+            _raw_meals = _m_conv.get("meals") or []
+            _raw_foods = _m_conv.get("foods") or []
+            _raw_rises = _m_conv.get("unlogged_rises") or []
+            if _raw_meals or _raw_rises:
+                _meal_keys = (
+                    "eaten_at", "description", "carbs_g", "protein_g",
+                    "fat_g", "kcal", "tags", "response",
+                )
+                compact_meals = [
+                    {k: m[k] for k in _meal_keys if m.get(k) not in (None, [], "")}
+                    for m in _raw_meals[-15:]
+                ]
+                meals_snapshot = {
+                    "units": _m_conv.get("units", "mmol/L"),
+                    "meals": compact_meals,
+                }
+                if _raw_foods:
+                    meals_snapshot["foods"] = _raw_foods[:10]
+                if _raw_rises:
+                    meals_snapshot["unlogged_rises"] = _raw_rises[-5:]
+        except Exception as e:
+            logger.debug("Portable prompt: meals fetch failed: %s", e)
+
         # Slow-moving fitness markers (VO2 max, fitness age, weight). These
         # update infrequently, so we look back up to a year and keep the most
         # recent readings — the latest value may legitimately predate the
@@ -1268,6 +1608,27 @@ class HealthAgent:
             if any(k in fitness_markers for k in
                    ("weight_kg", "body_fat_pct", "visceral_fat_rating", "muscle_mass_kg")):
                 kb_metrics.update({"weight", "body_fat", "visceral_fat", "muscle_mass"})
+            has_glucose_data = (
+                bool(meals_snapshot)
+                or bool(scan_findings.get("glucose"))
+                or any(
+                    any(k.startswith("glucose_") for k in s)
+                    for s in summaries
+                )
+            )
+            if has_glucose_data:
+                kb_metrics.update({
+                    "glucose_mean_mmol", "glucose_cv_pct", "glucose_tir_pct",
+                    "glucose_overnight_mmol", "last_meal_hour",
+                })
+                kb_rule_names.update({
+                    "post_meal_glucose_dip",
+                    "personal_glycaemic_variability",
+                    "sleep_glucose_response",
+                    "post_meal_walking_glucose",
+                    "late_eating_glucose_sleep",
+                    "cgm_accuracy_caveats",
+                })
             keep = select_relevant_rule_names(
                 metrics=kb_metrics,
                 behaviors=kb_behaviors,
@@ -1516,6 +1877,14 @@ class HealthAgent:
                     "```\n\n"
                 )
                 if activities else ""
+            )
+            + (
+                f"## Meals & glucose responses (most recent {len(meals_snapshot.get('meals', []))} "
+                f"meals, food summaries, and unlogged rises; units: {meals_snapshot.get('units', 'mmol/L')})\n"
+                "```json\n"
+                f"{json.dumps(_round_floats(meals_snapshot), default=str)}\n"
+                "```\n\n"
+                if meals_snapshot else ""
             )
             + (
                 f"## Fitness markers (latest known readings + recent trend; "

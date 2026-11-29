@@ -107,3 +107,39 @@ def test_full_render_is_unchanged_by_default():
     full = get_rules_summary_for_llm("Male")
     assert "Filtered to the rules relevant" not in full
     assert full.count("\n- **") == count_visible_rules("Male")
+
+
+_EXPECTED_GLUCOSE_RULES = {
+    "post_meal_glucose_dip",
+    "personal_glycaemic_variability",
+    "sleep_glucose_response",
+    "post_meal_walking_glucose",
+    "late_eating_glucose_sleep",
+    "cgm_accuracy_caveats",
+}
+
+
+def test_glucose_rules_present_with_valid_tiers_and_citations():
+    by_name = {r.name: r for r in INSIGHT_RULES}
+    for name in _EXPECTED_GLUCOSE_RULES:
+        assert name in by_name, f"missing glucose rule {name}"
+        rule = by_name[name]
+        assert rule.category == "glucose"
+        assert rule.evidence_tier in {"A", "B", "C"}
+        assert rule.research_citation.strip()
+        assert rule.research_summary.strip()
+
+
+def test_personal_glycaemic_variability_strips_luteal_phase_for_male():
+    rule = next(r for r in INSIGHT_RULES if r.name == "personal_glycaemic_variability")
+    assert "luteal_phase" in rule.confounders
+
+    male_block = get_rules_summary_for_llm("Male", only_rules={"personal_glycaemic_variability"})
+    female_block = get_rules_summary_for_llm("Female", only_rules={"personal_glycaemic_variability"})
+    assert "luteal_phase" not in male_block
+    assert "luteal_phase" in female_block
+
+
+def test_male_kb_prompt_size_stays_lean():
+    full_male = get_rules_summary_for_llm("Male")
+    assert len(full_male) < 20_000

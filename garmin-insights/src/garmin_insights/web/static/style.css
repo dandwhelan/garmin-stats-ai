@@ -2532,3 +2532,260 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 }
 .fg-good .fg-status { background: var(--good-soft); color: var(--green); }
 .fg-warn .fg-status { background: var(--warn-soft); color: var(--yellow); }
+
+/* ---- Glucose (CGM) ---- */
+.glucose-stats { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 4px 0 10px; }
+.glucose-stat { display: flex; flex-direction: column; line-height: 1.2; }
+.glucose-stat small { color: var(--muted); font-size: 0.72rem; }
+.glucose-stat b { font-size: 0.95rem; color: var(--text); }
+.glucose-stat.muted b { color: var(--muted); font-weight: 500; font-size: 0.8rem; }
+.glucose-import { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); }
+.glucose-import h2 { font-size: 1rem; margin-bottom: 8px; }
+.glucose-import input[type="file"] { max-width: 100%; color: var(--muted); font-size: 0.85rem; }
+
+/* ---- Meals ---- */
+.meal-form { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); }
+.meal-form h2 { font-size: 1rem; margin-bottom: 8px; }
+.meal-row { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 8px; }
+.meal-row label, .meal-tags { display: flex; flex-direction: column; font-size: 0.8rem; color: var(--muted); gap: 4px; }
+.meal-row .meal-desc { flex: 1 1 240px; }
+.meal-row input, .meal-tags input, .meal-small { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); color: var(--text); font: inherit; min-width: 0; }
+.meal-tags { margin: 8px 0; }
+.meal-small { width: 120px; }
+.meal-macros { margin-top: 4px; }
+.meal-staples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+.meal-quick-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--muted); cursor: pointer; margin-right: 4px; user-select: none; }
+.meal-quick-toggle input { accent-color: var(--accent, var(--green)); margin: 0; }
+.meal-chip { border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 0.78rem; cursor: pointer; }
+.meal-chip small { color: var(--muted); margin-left: 4px; }
+.meal-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.meal-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 0.85rem; }
+.meal-item .meal-when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.meal-item .meal-name { flex: 1 1 160px; color: var(--text); }
+.meal-item button { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 0.8rem; }
+.resp-chip { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: var(--surface2); color: var(--muted); }
+.resp-chip.good { background: var(--good-soft); color: var(--green); }
+.resp-chip.warn { background: var(--warn-soft); color: var(--yellow); }
+.resp-chip.bad { background: var(--bad-soft); color: var(--red); }
+.meal-foods { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.meal-food { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 0.8rem; min-width: 150px; }
+.meal-food b { display: block; color: var(--text); }
+.meal-food small { color: var(--muted); }
+.meal-table-wrap { overflow: auto; max-height: 360px; }
+.meal-table th { position: sticky; top: 0; background: var(--surface); }
+.meal-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.meal-table th, .meal-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.meal-table th { color: var(--muted); font-weight: 500; }
+.meal-table td.meal-name { white-space: normal; min-width: 140px; }
+.meal-unlogged { margin-top: 10px; font-size: 0.8rem; color: var(--muted); }
+
+/* ---- Peak Time of Day ---- */
+.peak-time-badges { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 4px 0 12px; }
+.peak-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 500;
+  background: var(--surface2); color: var(--text); border: 1px solid var(--border);
+}
+.peak-badge small { color: var(--muted); font-weight: 400; }
+.peak-badge.peak-good { background: var(--good-soft); color: var(--green); border-color: transparent; font-weight: 600; }
+.peak-badge.peak-warn { background: var(--warn-soft); color: var(--yellow); border-color: transparent; font-weight: 600; }
+.peak-badge.peak-sig { color: var(--muted); font-size: 0.74rem; }
+
+/* ---- Check-in widget & post-meal nudge ---- */
+.nudge-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  margin-top: 18px; padding: 10px 14px; border-radius: var(--radius-sm);
+  background: var(--warn-soft); color: var(--yellow); border: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+.nudge-banner[hidden] { display: none; }
+.checkin-form { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); }
+.checkin-form h2 { font-size: 1rem; margin-bottom: 8px; }
+.checkin-sliders {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px 16px; margin: 10px 0 12px;
+}
+.checkin-slider-row {
+  display: grid; grid-template-columns: 62px 1fr 42px; align-items: center; gap: 10px;
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border);
+  font-size: 0.82rem; color: var(--muted);
+}
+.checkin-slider-row input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+.checkin-slider-row strong { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
+
+/* ---- Meal insight sub-blocks & experiment suggestions ---- */
+.meal-subblock {
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border);
+  font-size: 0.84rem;
+}
+.meal-subblock[hidden] { display: none; }
+.meal-subblock h3 {
+  font-size: 0.9rem; font-weight: 600; color: var(--text); margin-bottom: 8px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.meal-subblock-meta { font-size: 0.78rem; color: var(--muted); font-weight: 400; }
+.meal-kv-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.meal-kv {
+  padding: 6px 10px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border); font-size: 0.8rem;
+}
+.meal-kv small { display: block; color: var(--muted); font-size: 0.72rem; }
+.meal-kv b { color: var(--text); }
+.meal-kv.sig { background: var(--accent-soft); border-color: transparent; }
+.meal-kv.good { background: var(--good-soft); border-color: transparent; }
+.meal-kv.good b { color: var(--green); }
+.meal-kv.warn { background: var(--warn-soft); border-color: transparent; }
+.meal-kv.warn b { color: var(--yellow); }
+.meal-kv.bad { background: var(--bad-soft); border-color: transparent; }
+.meal-kv.bad b { color: var(--red); }
+
+.suggestion-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.suggestion-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border);
+}
+.suggestion-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.suggestion-head strong { color: var(--text); font-size: 0.88rem; }
+.suggestion-score {
+  font-size: 0.72rem; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); white-space: nowrap;
+}
+.suggestion-stmt { color: var(--text); font-size: 0.82rem; line-height: 1.45; }
+.suggestion-ev { color: var(--muted); font-size: 0.76rem; line-height: 1.4; }
+.suggestion-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; padding-top: 4px; }
+.suggestion-status { font-size: 0.76rem; color: var(--muted); }
+
+/* ---- Sensor Planner (Journal tab) ---- */
+.sensor-plan {
+  margin-top: 24px; padding: 14px 16px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border); font-size: 0.84rem;
+}
+.sensor-plan[hidden] { display: none; }
+.sensor-plan-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.sensor-plan-head h2 { font-size: 1rem; margin: 0; }
+.sensor-plan-list { margin: 6px 0 10px 18px; color: var(--text); display: flex; flex-direction: column; gap: 4px; }
+.sensor-plan-phases { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 8px; }
+.sensor-phase {
+  padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--surface); border: 1px solid var(--border); font-size: 0.78rem;
+}
+.sensor-phase.current { border-color: var(--accent); background: var(--accent-soft); }
+.sensor-phase b { display: block; color: var(--text); margin-bottom: 2px; }
+.sensor-phase small { color: var(--muted); }
+
+/* ---- Journal sub-tabs (matches top Soft Bento island pill) & bubble cards ---- */
+.journal-subtabs-wrap {
+  display: flex;
+  justify-content: flex-start;
+  margin: 0 0 28px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 2px 6px;
+  -webkit-overflow-scrolling: touch;
+}
+.journal-subtabs-wrap::-webkit-scrollbar { display: none; }
+.journal-subtabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(14px) saturate(1.4);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  border: 1px solid var(--hair);
+  box-shadow: var(--shadow);
+  flex-shrink: 0;
+}
+.journal-subtab {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  flex-shrink: 0; padding: 7px 14px; border-radius: 999px;
+  background: none; border: 0;
+  color: var(--muted); font-size: 0.88rem; font-weight: 500; cursor: pointer;
+  white-space: nowrap;
+  transition: background 300ms var(--ease), color 300ms var(--ease);
+}
+.journal-subtab:hover { background: var(--shell); color: var(--text); }
+.journal-subtab.active {
+  background: var(--text); color: var(--bg); font-weight: 600;
+}
+.jtab-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--yellow);
+  display: inline-block; flex-shrink: 0;
+}
+.jtab-dot[hidden] { display: none; }
+.journal-subpanel[hidden] { display: none; }
+
+/* Soft Bento double-bezel bubble card across every Journal sub-tab */
+.journal-card {
+  background: var(--surface);
+  border: 0;
+  border-radius: var(--radius);
+  padding: 1.25rem;
+  box-shadow: 0 0 0 6px var(--shell), 0 0 0 7px var(--hair), var(--shadow);
+}
+.journal-card h2 { margin-top: 0; font-family: var(--font-display); letter-spacing: -0.02em; }
+.journal-card.meal-form,
+.journal-card.checkin-form,
+.journal-card.glucose-import,
+.journal-card.sensor-plan,
+.journal-card.weighin-form {
+  margin-top: 0; padding: 1.25rem; border: 0;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 6px var(--shell), 0 0 0 7px var(--hair), var(--shadow);
+}
+.journal-exp-grid {
+  display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 28px; align-items: start;
+}
+.journal-single-col {
+  display: flex; flex-direction: column; gap: 28px; max-width: 820px;
+}
+.meal-photo-bar { margin: 8px 0 10px; }
+.meal-drawer {
+  margin: 10px 0 12px; padding: 10px 12px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border);
+}
+.meal-drawer > summary {
+  cursor: pointer; font-size: 0.84rem; font-weight: 600; color: var(--muted);
+  list-style: none; display: flex; align-items: center; justify-content: space-between;
+}
+.meal-drawer > summary::-webkit-details-marker { display: none; }
+.meal-drawer > summary::after { content: "▾"; font-size: 0.9rem; }
+.meal-drawer[open] > summary::after { content: "▴"; }
+.meal-drawer[open] > summary { margin-bottom: 10px; color: var(--text); }
+
+/* Comfortable range sliders on both desktop & touch */
+.checkin-sliders { display: flex; flex-direction: column; gap: 12px; margin: 12px 0; }
+.checkin-slider-row {
+  display: grid; grid-template-columns: 74px minmax(0, 1fr) 46px;
+  align-items: center; gap: 12px; font-size: 0.88rem; color: var(--text);
+}
+.checkin-slider-row input[type="range"] {
+  width: 100%; height: 28px; accent-color: var(--accent); cursor: pointer;
+}
+.checkin-slider-row strong { text-align: right; font-variant-numeric: tabular-nums; }
+
+.journal-glucose-chart { height: 220px; margin-top: 12px; }
+.journal-glucose-chart[hidden] { display: none; }
+.journal-glucose-chart-caption { margin: 10px 0 0; font-size: 0.78rem; color: var(--muted); }
+.journal-glucose-chart-caption[hidden] { display: none; }
+
+@media (max-width: 860px) {
+  .journal-exp-grid { grid-template-columns: 1fr; gap: 24px; }
+}
+@media (max-width: 640px) {
+  #tab-journal, #tab-entities { padding: 16px 14px 96px; }
+  .journal-subtabs-wrap { margin-bottom: 22px; }
+  .journal-card, .journal-editor, .journal-recent { padding: 1rem; }
+  .meal-touch-btn { min-height: 44px; padding: 10px 16px; flex: 1 1 auto; }
+  .meal-row { flex-direction: column; }
+  /* flex: none — in a column the desktop 240px flex-basis becomes height,
+     which left a big empty gap under the What / Note inputs. */
+  .meal-row label, .meal-row .meal-desc { width: 100%; flex: none; }
+  .glucose-import .journal-actions { flex-wrap: wrap; }
+  .meal-row input { width: 100%; }
+}

@@ -905,7 +905,11 @@ async function loadDashboard() {
     );
     loadBehaviorRootCause('migraine', 'Migraines', 48, date_range.start, date_range.end);
     loadActivityMap(date_range.start, date_range.end);
+    loadPeakTime(date_range.start, date_range.end);
     loadScaleDetail(date_range.start, date_range.end);
+    loadGlucose(date_range.start, date_range.end);
+    loadMealLog();
+    loadCheckins();
     loadOvernight(date_range.start, date_range.end);
     loadFitnessGuidelines();
   } catch (e) {
@@ -1977,6 +1981,1229 @@ async function loadScaleDetail(start, end) {
     section.style.display = 'none';
   }
 }
+
+// ---- Peak Time of Day ----
+const _PEAK_SIGNAL_LABELS = {
+  stress: 'Stress',
+  body_battery: 'Body Battery',
+  energy: 'Energy check-ins',
+  checkins: 'Energy check-ins',
+  glucose: 'Glucose TIR',
+  glucose_tir: 'Glucose TIR',
+};
+
+async function loadPeakTime(start, end) {
+  const epoch = loadEpoch;
+  const section = document.getElementById('peak-time-section');
+  if (!section) return;
+  try {
+    const params = new URLSearchParams();
+    if (start) params.set('start', start);
+    if (end) params.set('end', end);
+    addUserParam(params);
+    const res = await fetch(`/api/peak-time?${params.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (epoch !== loadEpoch) return;
+    renderPeakTime(data);
+  } catch (e) {
+    console.error('Peak time load failed:', e);
+    destroyAux('peakTime');
+    section.style.display = 'none';
+  }
+}
+
+function renderPeakTime(data) {
+  const section = document.getElementById('peak-time-section');
+  if (!section) return;
+  destroyAux('peakTime');
+  const hours = data?.hours || [];
+  if (!data || !data.available || !hours.length) {
+    section.style.display = 'none';
+    return;
+  }
+  section.style.display = '';
+
+  const badges = document.getElementById('peak-time-badges');
+  if (badges) {
+    const parts = [];
+    if (data.peak_window?.label) {
+      const idx = data.peak_window.index != null ? ` (${Math.round(data.peak_window.index)})` : '';
+      parts.push(`<span class="peak-badge peak-good">Peak: ${escapeHtml(String(data.peak_window.label))}${idx}</span>`);
+    }
+    if (data.slump_window?.label) {
+      const idx = data.slump_window.index != null ? ` (${Math.round(data.slump_window.index)})` : '';
+      parts.push(`<span class="peak-badge peak-warn">Slump: ${escapeHtml(String(data.slump_window.label))}${idx}</span>`);
+    }
+    if (data.days_covered != null) {
+      parts.push(`<span class="peak-badge">${Number(data.days_covered)} days</span>`);
+    }
+    for (const sig of (data.signals_used || [])) {
+      const lbl = _PEAK_SIGNAL_LABELS[sig] || String(sig).replace(/_/g, ' ');
+      parts.push(`<span class="peak-badge peak-sig">${escapeHtml(lbl)}</span>`);
+    }
+    badges.innerHTML = parts.join('');
+  }
+
+  const ctx = document.getElementById('peak-time-chart');
+  if (!ctx) return;
+  const labels = hours.map(h => h.label || `${String(h.hour).padStart(2, '0')}:00`);
+  const sky = tc('#38bdf8');
+  auxCharts.peakTime = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: '95% CI',
+          data: hours.map(h => h.ci_high ?? null),
+          borderColor: sky + '55',
+          backgroundColor: sky + '22',
+          borderWidth: 1,
+          borderDash: [4, 4],
+          pointRadius: 0,
+          tension: 0.3,
+          fill: '+1',
+          spanGaps: true,
+        },
+        {
+          label: '_ci_low',
+          data: hours.map(h => h.ci_low ?? null),
+          borderColor: sky + '55',
+          backgroundColor: 'transparent',
+          borderWidth: 1,
+          borderDash: [4, 4],
+          pointRadius: 0,
+          tension: 0.3,
+          fill: false,
+          spanGaps: true,
+        },
+        {
+          label: 'Peak-Time Index',
+          data: hours.map(h => h.index ?? null),
+          borderColor: sky,
+          backgroundColor: sky,
+          borderWidth: 2.5,
+          pointRadius: 3,
+          pointHoverRadius: 5,
+          tension: 0.3,
+          fill: false,
+          spanGaps: true,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      scales: {
+        x: commonScales().x,
+        y: { ...commonScales('index (0–100)').y, min: 0, max: 100 },
+      },
+      plugins: commonPlugins({
+        legend: {
+          labels: {
+            color: tc('#8892a4'), boxWidth: 12, padding: 10,
+            filter: item => !item.text.startsWith('_'),
+          },
+        },
+        tooltip: {
+          ...commonPlugins().tooltip,
+          filter: item => item.datasetIndex === 2 && item.raw != null,
+          callbacks: {
+            label: item => {
+              const h = hours[item.dataIndex];
+              if (!h) return '';
+              const ci = (h.ci_low != null && h.ci_high != null)
+                ? ` (95% CI ${h.ci_low}–${h.ci_high})`
+                : '';
+              const n = h.n_days != null ? ` · n=${h.n_days}d` : '';
+              const lines = [`Index: ${h.index}${ci}${n}`];
+              if (h.stress_avg != null) lines.push(`Stress avg: ${h.stress_avg}`);
+              if (h.body_battery_avg != null) lines.push(`Body Battery avg: ${h.body_battery_avg}`);
+              if (h.energy_avg != null) lines.push(`Energy check-in: ${h.energy_avg}/5`);
+              if (h.glucose_tir_pct != null) lines.push(`Glucose TIR: ${h.glucose_tir_pct}%`);
+              return lines;
+            },
+          },
+        },
+      }),
+    },
+  });
+}
+
+// ---- Glucose (CGM) ----
+// Readings come pre-flagged from /api/glucose: early-sensor and compression-low
+// points are drawn grey and are already excluded from the stats server-side.
+const _MMOL_TO_MGDL = 18.0182;
+
+function _gluNum(valMmol, unit, valMgdl = null) {
+  if (valMmol == null && valMgdl == null) return null;
+  if (unit === 'mg/dL') {
+    return valMgdl != null ? Math.round(Number(valMgdl)) : Math.round(Number(valMmol) * _MMOL_TO_MGDL);
+  }
+  return valMmol != null ? Number(valMmol) : Math.round((Number(valMgdl) / _MMOL_TO_MGDL) * 10) / 10;
+}
+
+function _gluSigned(valMmol, unit, valMgdl = null) {
+  const n = _gluNum(valMmol, unit, valMgdl);
+  if (n == null) return '–';
+  return (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);
+}
+
+async function loadGlucose(start, end) {
+  const epoch = loadEpoch;
+  const section = document.getElementById('glucose-section');
+  try {
+    const params = new URLSearchParams();
+    if (start) params.set('start', start);
+    if (end) params.set('end', end);
+    addUserParam(params);
+    const [res, mres, ires] = await Promise.all([
+      fetch(`/api/glucose?${params.toString()}`).catch(() => null),
+      fetch(`/api/meals?${params.toString()}`).catch(() => null),
+      fetch(`/api/glucose/insights?${params.toString()}`).catch(() => null),
+    ]);
+    const data = res && res.ok ? await res.json() : null;
+    const mealData = mres && mres.ok ? await mres.json() : null;
+    const insightData = ires && ires.ok ? await ires.json() : null;
+    if (epoch !== loadEpoch) return;
+    if (section) renderGlucose(data, mealData?.meals || []);
+    renderMealResponses(mealData, insightData);
+    renderSensorPlan(insightData?.sensor_plan || null);
+  } catch (e) {
+    console.error('Glucose load failed:', e);
+    if (section) section.style.display = 'none';
+  }
+}
+
+function _glucoseRange(data) {
+  const unit = data.units || 'mmol/L';
+  const isMgdl = unit === 'mg/dL';
+  const [lo, hi] = data.tight_range || data.tight_range_mmol || (isMgdl ? [70, 140] : [3.9, 7.8]);
+  return { unit, isMgdl, lo, hi };
+}
+
+// Shared Chart.js config for the dashboard Glucose (CGM) chart and the
+// compact last-24h chart on the Journal → Glucose sub-tab.
+function _glucoseChartConfig(pts, meals, { unit, isMgdl, lo, hi }, compact = false) {
+  const labels = pts.map(p => compact ? p.t.slice(11, 16) : p.t.slice(5, 16).replace('T', ' '));
+  const clean = pts.map(p => (p.f ? null : p.v));
+  const flagged = pts.map(p => (p.f ? p.v : null));
+  // Meal markers: each meal sits on the first chart point at/after it.
+  const mealAt = labels.map(() => null);
+  const mealName = labels.map(() => '');
+  const markerOffset = isMgdl ? 12 : 0.6;
+  const maxClean = Math.max(hi, ...clean.filter(v => v != null));
+  const firstT = pts.length ? pts[0].t.slice(0, 16) : '';
+  for (const m of meals) {
+    const key = (m.eaten_at || '').slice(0, 16);
+    if (key < firstT) continue;
+    const i = pts.findIndex(p => p.t >= key);
+    if (i >= 0) { mealAt[i] = maxClean + markerOffset; mealName[i] = m.description; }
+  }
+  return {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: `Glucose (${unit})`,
+          data: clean,
+          borderColor: tc('#22d3ee'),
+          backgroundColor: 'transparent',
+          borderWidth: compact ? 2 : 1.5, pointRadius: 0, tension: 0.2, spanGaps: false,
+        },
+        {
+          label: 'Excluded (early sensor / compression)',
+          data: flagged,
+          borderColor: tc('#8892a4'),
+          backgroundColor: tc('#8892a4'),
+          borderWidth: 1, borderDash: [3, 3], pointRadius: compact ? 0 : 2, pointHoverRadius: 4, tension: 0.2, spanGaps: false,
+        },
+        {
+          label: 'Meals',
+          data: mealAt,
+          showLine: false,
+          pointStyle: 'triangle', rotation: 180,
+          pointRadius: 6, pointHoverRadius: 8,
+          borderColor: tc('#f59e0b'), backgroundColor: tc('#f59e0b'),
+        },
+        {
+          label: `Tight range ${lo}–${hi}`,
+          data: labels.map(() => hi),
+          borderColor: 'transparent',
+          backgroundColor: tc('#10b981') + '22',
+          pointRadius: 0, fill: '+1',
+        },
+        {
+          label: '_low',
+          data: labels.map(() => lo),
+          borderColor: 'transparent',
+          pointRadius: 0, fill: false,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      scales: {
+        x: compact ? { ...commonScales().x, ticks: { ...(commonScales().x?.ticks || {}), maxTicksLimit: 6, maxRotation: 0 } } : commonScales().x,
+        y: { ...commonScales(unit).y, suggestedMin: isMgdl ? 54 : 3, suggestedMax: isMgdl ? 180 : 10 },
+      },
+      plugins: commonPlugins({
+        legend: compact ? { display: false } : {
+          labels: {
+            color: tc('#8892a4'), boxWidth: 12, padding: 10,
+            filter: item => !item.text.startsWith('_'),
+          },
+        },
+        tooltip: {
+          ...commonPlugins().tooltip,
+          filter: item => item.datasetIndex < 3 && item.raw != null,
+          callbacks: {
+            label: item => item.datasetIndex === 2
+              ? `Meal: ${mealName[item.dataIndex]}`
+              : `${item.dataset.label}: ${item.formattedValue}`,
+          },
+        },
+      }),
+    },
+  };
+}
+
+function renderGlucose(data, meals = []) {
+  renderJournalGlucoseLive(data, meals);
+  const section = document.getElementById('glucose-section');
+  destroyAux('glucose');
+  if (!data || !data.available || !(data.series || []).length) {
+    section.style.display = 'none';
+    return;
+  }
+  section.style.display = '';
+  const range = _glucoseRange(data);
+  const { unit, isMgdl, lo, hi } = range;
+
+  const stats = document.getElementById('glucose-stats');
+  if (stats) {
+    const w = data.window || {};
+    const ex = data.excluded || {};
+    const meanVal = w.display_mean ?? (isMgdl ? w.mean_mgdl : w.mean_mmol) ?? w.mean_mmol;
+    const chip = (label, val, u = '') =>
+      val == null ? '' : `<span class="glucose-stat"><small>${escapeHtml(label)}</small><b>${escapeHtml(String(val))}${escapeHtml(u)}</b></span>`;
+    stats.innerHTML =
+      chip('Mean', meanVal, ` ${unit}`) +
+      chip(`In ${lo}–${hi}`, w.tir_pct, '%') +
+      chip('Variability (CV)', w.cv_pct, '%') +
+      chip('Sensors', data.sensors) +
+      ((ex.early_sensor || ex.compression_low)
+        ? `<span class="glucose-stat muted"><small>Excluded</small><b>${ex.early_sensor || 0} early · ${ex.compression_low || 0} compression</b></span>`
+        : '');
+  }
+
+  const ctx = document.getElementById('glucose-chart');
+  if (!ctx) return;
+  auxCharts.glucose = new Chart(ctx, _glucoseChartConfig(data.series, meals, range));
+}
+
+// ---- Meal responses (dashboard) ----
+function _respChip(r, unit = 'mmol/L') {
+  if (!r) return '<span class="resp-chip">no sensor data</span>';
+  const cls = r.rise_mmol >= 3 ? 'bad' : r.rise_mmol >= 2 ? 'warn' : 'good';
+  const rise = _gluNum(r.rise_mmol, unit, r.rise_mgdl);
+  const dip = r.dip_mmol > 0 ? _gluNum(r.dip_mmol, unit, r.dip_mgdl) : 0;
+  let txt = `+${rise} ${unit} @ ${r.time_to_peak_min} min`;
+  if (dip > 0) txt += ` · dip −${dip}`;
+  if ((r.flags || []).length) txt += ` · ${r.flags.join(', ')}`;
+  return `<span class="resp-chip ${cls}">${escapeHtml(txt)}</span>`;
+}
+
+const _METRIC_PRETTY = {
+  dip_mmol: 'Post-meal dip',
+  rise_mmol: 'Glucose rise',
+  iauc_mmol_h: 'Glucose area',
+  carbs_g: 'Carbs (g)',
+  hr_dip_pct: 'Overnight HR dip',
+  hr_nadir_pct_of_night: 'HR nadir timing',
+  avgOvernightHrv: 'Overnight HRV',
+  deepSleepMinutes: 'Deep sleep',
+  sleepScore: 'Sleep score',
+  glucose_overnight_mmol: 'Overnight glucose',
+  gap_hours: 'Dinner → sleep gap',
+};
+
+function _prettyMetric(name) {
+  return _METRIC_PRETTY[name] || String(name || '').replace(/_/g, ' ');
+}
+
+function renderMealSluggishness(sluggishness, unit) {
+  const el = document.getElementById('meal-sluggishness');
+  if (!el) return false;
+  const corrs = sluggishness?.correlations || [];
+  const foods = sluggishness?.foods_by_energy || [];
+  if (!corrs.length && !foods.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return false;
+  }
+  el.hidden = false;
+  const corrHtml = corrs.length
+    ? `<div class="meal-kv-row">${corrs.map(c => {
+        const cls = c.significant ? 'sig' : '';
+        const pStr = c.p != null ? ` · p=${Number(c.p).toFixed(3)}` : '';
+        const sigStr = c.significant ? ' ✓' : '';
+        return `<div class="meal-kv ${cls}"><small>${escapeHtml(_prettyMetric(c.metric))} ↔ Energy</small>` +
+          `<b>r=${c.r != null ? Number(c.r).toFixed(2) : '–'} (n=${c.n ?? 0}${pStr})${sigStr}</b></div>`;
+      }).join('')}</div>`
+    : '';
+  const foodsHtml = foods.length
+    ? `<div class="meal-foods">${foods.slice(0, 8).map(f => {
+        const dip = f.median_dip_mmol ? ` · dip −${_gluNum(f.median_dip_mmol, unit)}` : '';
+        const rise = f.median_rise_mmol != null ? ` · rise +${_gluNum(f.median_rise_mmol, unit)}` : '';
+        return `<div class="meal-food"><b>${escapeHtml(String(f.description))}</b>` +
+          `<small>energy ${f.median_energy}/5${dip}${rise} · ${f.servings}×</small></div>`;
+      }).join('')}</div>`
+    : '';
+  el.innerHTML = `<h3>Post-meal energy &amp; sluggishness <span class="meal-subblock-meta">2–4h check-ins linked to meals</span></h3>${corrHtml}${foodsHtml}`;
+  return true;
+}
+
+function renderMealTimeOfDay(timeOfDay, foods, unit) {
+  const el = document.getElementById('meal-tod');
+  if (!el) return false;
+  const buckets = ['breakfast', 'lunch', 'dinner']
+    .map(k => ({ key: k, data: timeOfDay?.[k] }))
+    .filter(b => b.data && (b.data.servings || b.data.n || b.data.count || b.data.median_rise_mmol != null));
+  const evs = timeOfDay?.evening_vs_morning_rise_mmol;
+  const foodDeltas = (foods || []).filter(f => f.time_of_day_delta != null || (f.by_time_of_day && Object.keys(f.by_time_of_day).length > 1));
+  if (!buckets.length && evs == null && !foodDeltas.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return false;
+  }
+  el.hidden = false;
+  const labelMap = { breakfast: 'Breakfast (<11h)', lunch: 'Lunch (11–16h)', dinner: 'Dinner (>16h)' };
+  const bucketHtml = buckets.map(({ key, data: b }) => {
+    const rise = b.median_rise_mmol != null ? `+${_gluNum(b.median_rise_mmol, unit)} ${unit}` : '–';
+    const n = b.servings ?? b.n ?? b.count ?? '';
+    return `<div class="meal-kv"><small>${labelMap[key]}</small><b>${escapeHtml(rise)}${n ? ` (${n}×)` : ''}</b></div>`;
+  }).join('');
+  const deltaHtml = evs != null
+    ? `<div class="meal-kv ${evs > 0.3 ? 'warn' : evs < -0.3 ? 'good' : ''}"><small>Evening vs morning rise</small><b>${_gluSigned(evs, unit)} ${escapeHtml(unit)}</b></div>`
+    : '';
+  const foodRows = foodDeltas.slice(0, 6).map(f => {
+    const by = f.by_time_of_day || {};
+    const parts = ['breakfast', 'lunch', 'dinner']
+      .filter(k => by[k] != null)
+      .map(k => {
+        const v = typeof by[k] === 'object' ? (by[k].median_rise_mmol ?? by[k].rise_mmol) : by[k];
+        const n = typeof by[k] === 'object' ? (by[k].servings ?? by[k].n ?? '') : '';
+        return `${k}: +${_gluNum(v, unit)}${n ? ` (${n}×)` : ''}`;
+      });
+    let dStr = '';
+    if (typeof f.time_of_day_delta === 'number') {
+      dStr = ` · Δ ${_gluSigned(f.time_of_day_delta, unit)} ${unit}`;
+    } else if (f.time_of_day_delta && f.time_of_day_delta.rise_diff_mmol != null) {
+      const td = f.time_of_day_delta;
+      dStr = ` · ${td.later} vs ${td.earlier}: ${_gluSigned(td.rise_diff_mmol, unit)} ${unit}`;
+    }
+    return `<div class="meal-food"><b>${escapeHtml(String(f.description))}</b><small>${escapeHtml(parts.join(' · ') + dStr)}</small></div>`;
+  }).join('');
+  el.innerHTML = `<h3>Time-of-day comparison</h3><div class="meal-kv-row">${bucketHtml}${deltaHtml}</div>` +
+    (foodRows ? `<div class="meal-foods">${foodRows}</div>` : '');
+  return true;
+}
+
+function renderLateMealSleep(lateMeals) {
+  const el = document.getElementById('meal-late-sleep');
+  if (!el) return false;
+  if (!lateMeals || !lateMeals.available) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return false;
+  }
+  el.hidden = false;
+  const chips = [];
+  const evl = lateMeals.early_vs_late;
+  if (evl && typeof evl === 'object') {
+    if (evl.early && evl.late && typeof evl.early === 'object' && typeof evl.late === 'object') {
+      const cutoff = evl.cutoff_hour != null ? `${evl.cutoff_hour}:00` : '20:00';
+      if (evl.early_n != null || evl.late_n != null) {
+        chips.push(`<div class="meal-kv"><small>Before vs ≥${escapeHtml(cutoff)}</small><b>${evl.early_n ?? 0} early · ${evl.late_n ?? 0} late</b></div>`);
+      }
+      const keys = new Set([...Object.keys(evl.early), ...Object.keys(evl.late)]);
+      for (const k of keys) {
+        const eVal = evl.early[k];
+        const lVal = evl.late[k];
+        if (eVal == null && lVal == null) continue;
+        chips.push(`<div class="meal-kv"><small>${escapeHtml(_prettyMetric(k))}</small>` +
+          `<b>early ${eVal ?? '–'} · late ${lVal ?? '–'}</b></div>`);
+      }
+    }
+  }
+  const rawCorrs = lateMeals.correlations;
+  const corrList = Array.isArray(rawCorrs)
+    ? rawCorrs
+    : (rawCorrs && typeof rawCorrs === 'object'
+        ? Object.entries(rawCorrs).map(([metric, val]) => ({ metric, ...(val || {}) }))
+        : []);
+  for (const c of corrList) {
+    if (c.r == null) continue;
+    const pStr = c.p != null ? ` · p=${Number(c.p).toFixed(3)}` : '';
+    const sigStr = c.significant ? ' ✓' : '';
+    chips.push(`<div class="meal-kv ${c.significant ? 'sig' : ''}"><small>Dinner hour ↔ ${escapeHtml(_prettyMetric(c.metric || c.y))}</small>` +
+      `<b>r=${Number(c.r).toFixed(2)} (n=${c.n ?? lateMeals.pairs_count ?? 0}${pStr})${sigStr}</b></div>`);
+  }
+  const nMeta = lateMeals.pairs_count != null ? `<span class="meal-subblock-meta">${lateMeals.pairs_count} nights paired</span>` : '';
+  el.innerHTML = `<h3>Late dinner vs next-night sleep ${nMeta}</h3><div class="meal-kv-row">${chips.join('')}</div>`;
+  return true;
+}
+
+function renderMealSuggestions(suggestionsData, modelData, unit) {
+  const el = document.getElementById('meal-suggestions');
+  if (!el) return false;
+  const items = suggestionsData?.available ? (suggestionsData.suggestions || []) : [];
+  if (!items.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return false;
+  }
+  el.hidden = false;
+  const daysLeft = suggestionsData.sensor_days_left != null
+    ? `<span class="meal-subblock-meta">${suggestionsData.sensor_days_left} sensor days left</span>`
+    : '';
+  const cards = items.map((s, idx) => {
+    const score = s.score != null ? `<span class="suggestion-score">score ${Number(s.score).toFixed(1)}</span>` : '';
+    const evText = typeof s.evidence === 'string'
+      ? s.evidence
+      : (s.evidence?.summary || '');
+    const p = s.protocol || {};
+    const protoBits = [];
+    if (p.behavior) protoBits.push(`Track: ${p.behavior}`);
+    if (p.metric) protoBits.push(`Metric: ${_prettyMetric(p.metric)}`);
+    if (p.min_days_per_arm) protoBits.push(`${p.min_days_per_arm}d / arm`);
+    else if (p.days) protoBits.push(`${p.days}d trial`);
+    return `<div class="suggestion-card">` +
+      `<div class="suggestion-head"><strong>${escapeHtml(String(s.title || s.id || 'Experiment'))}</strong>${score}</div>` +
+      `<div class="suggestion-stmt">${escapeHtml(String(s.statement || ''))}</div>` +
+      (evText ? `<div class="suggestion-ev">${escapeHtml(String(evText))}</div>` : '') +
+      (protoBits.length ? `<div class="suggestion-ev">${escapeHtml(protoBits.join(' · '))}</div>` : '') +
+      `<div class="suggestion-actions">` +
+        `<button type="button" class="secondary-btn suggestion-start-btn" data-idx="${idx}">Start experiment</button>` +
+        `<span class="suggestion-status"></span>` +
+      `</div>` +
+    `</div>`;
+  }).join('');
+  const maeMmol = modelData?.rise_cv_mae_mmol ?? modelData?.cv_mae_mmol;
+  const modelNote = modelData
+    ? (modelData.available
+        ? `<p class="meal-subblock-meta" style="margin-top:8px">Personal response model active (n=${modelData.n_meals} meals · CV MAE ${_gluNum(maeMmol, unit)} ${escapeHtml(unit)}).</p>`
+        : (modelData.needed
+            ? `<p class="meal-subblock-meta" style="margin-top:8px">Personal response model: ${modelData.n_meals ?? 0}/${modelData.needed} clean meals logged.</p>`
+            : ''))
+    : '';
+  el.innerHTML = `<h3>What to test next ${daysLeft}</h3><div class="suggestion-list">${cards}</div>${modelNote}`;
+
+  el.querySelectorAll('.suggestion-start-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const s = items[Number(btn.dataset.idx)];
+      const statusEl = btn.parentElement.querySelector('.suggestion-status');
+      const p = s.protocol || {};
+      const dir = (p.expected_direction === 'decrease' || p.expected_direction === 'lower') ? 'decrease' : 'increase';
+      const minDays = p.min_days_per_arm ?? (p.days ? Math.max(3, Math.floor(Number(p.days) / 2)) : 5);
+      btn.disabled = true;
+      if (statusEl) statusEl.textContent = 'Starting…';
+      try {
+        const res = await fetch('/api/experiments/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            user: activeUser,
+            name: p.name || s.title || s.id,
+            hypothesis: p.hypothesis || s.statement,
+            behavior: p.behavior || s.id,
+            metric: p.metric || 'sleepScore',
+            expected_direction: dir,
+            lag_days: p.lag_days ?? 1,
+            min_days_per_arm: minDays,
+            source: p.source || 'meals',
+          }),
+        });
+        if (res.status === 409) {
+          btn.textContent = 'Already running';
+          if (statusEl) statusEl.textContent = '';
+          return;
+        }
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+        btn.textContent = 'Experiment started ✓';
+        if (statusEl) statusEl.textContent = '';
+      } catch (e) {
+        btn.disabled = false;
+        if (statusEl) statusEl.textContent = `Failed: ${e.message}`;
+      }
+    });
+  });
+  return true;
+}
+
+function renderGlucoseCycle(cycleData, unit) {
+  const el = document.getElementById('glucose-cycle');
+  if (!el) return false;
+  if (!cycleData || !cycleData.available) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return false;
+  }
+  el.hidden = false;
+  const rawPhases = cycleData.phases;
+  const phaseList = Array.isArray(rawPhases)
+    ? rawPhases
+    : (rawPhases && typeof rawPhases === 'object'
+        ? Object.entries(rawPhases).map(([phase, val]) => ({ phase, ...(val || {}) }))
+        : []);
+  const phaseHtml = phaseList.map(p => {
+    const bits = [];
+    const riseMmol = p.median_meal_rise_mmol ?? p.median_rise_mmol ?? p.mean_rise_mmol;
+    const meanMmol = p.median_mean_mmol ?? p.mean_glucose_mmol;
+    const tir = p.median_tir_pct ?? p.tir_pct;
+    if (riseMmol != null) bits.push(`rise +${_gluNum(riseMmol, unit)} ${unit}`);
+    if (meanMmol != null) bits.push(`mean ${_gluNum(meanMmol, unit)} ${unit}`);
+    if (tir != null) bits.push(`TIR ${tir}%`);
+    const n = p.n_meals || p.n_days || p.n;
+    if (n != null) bits.push(`n=${n}`);
+    return `<div class="meal-kv"><small>${escapeHtml(String(p.phase || ''))}</small><b>${escapeHtml(bits.join(' · ') || '–')}</b></div>`;
+  }).join('');
+  const fvl = cycleData.follicular_vs_luteal;
+  let fvlHtml = '';
+  if (fvl && typeof fvl === 'object') {
+    const riseDelta = fvl.meal_rise_delta_mmol ?? fvl.rise_delta_mmol;
+    const meanDelta = fvl.mean_glucose_delta_mmol ?? fvl.delta_mmol;
+    if (riseDelta != null) {
+      fvlHtml += `<div class="meal-kv ${riseDelta > 0.3 ? 'warn' : ''}"><small>Luteal vs follicular rise</small><b>${_gluSigned(riseDelta, unit)} ${escapeHtml(unit)}</b></div>`;
+    }
+    if (meanDelta != null) {
+      fvlHtml += `<div class="meal-kv ${meanDelta > 0.3 ? 'warn' : ''}"><small>Luteal vs follicular mean</small><b>${_gluSigned(meanDelta, unit)} ${escapeHtml(unit)}</b></div>`;
+    }
+  }
+  const summaryNote = fvl?.summary
+    ? `<p class="meal-subblock-meta" style="margin-top:6px">${escapeHtml(String(fvl.summary))}</p>`
+    : '';
+  el.innerHTML = `<h3>Cycle-phase glucose context <span class="meal-subblock-meta">physiological confounder, not a deficit</span></h3>` +
+    `<div class="meal-kv-row">${phaseHtml}${fvlHtml}</div>${summaryNote}`;
+  return true;
+}
+
+function renderMealResponses(data, insights = null) {
+  const section = document.getElementById('meal-response-section');
+  if (!section) return;
+  const unit = data?.units || insights?.units || 'mmol/L';
+  const isMgdl = unit === 'mg/dL';
+  const withResp = (data?.meals || []).filter(m => m.response);
+
+  const hasSlug = renderMealSluggishness(data?.sluggishness, unit);
+  const hasTod = renderMealTimeOfDay(data?.time_of_day, data?.foods, unit);
+  const hasLate = renderLateMealSleep(insights?.late_meals);
+  const hasSugg = renderMealSuggestions(insights?.suggestions, insights?.model, unit);
+  const hasCycle = renderGlucoseCycle(insights?.cycle, unit);
+
+  if (!withResp.length && !hasSlug && !hasTod && !hasLate && !hasSugg && !hasCycle) {
+    section.style.display = 'none';
+    return;
+  }
+  section.style.display = '';
+  const foods = document.getElementById('meal-foods');
+  foods.innerHTML = (data?.foods || []).slice(0, 12).map(f => {
+    const rise = _gluNum(f.median_rise_mmol, unit, f.median_rise_mgdl);
+    const r0 = _gluNum(f.rise_range_mmol?.[0], unit);
+    const r1 = _gluNum(f.rise_range_mmol?.[1], unit);
+    const dip = f.median_dip_mmol ? ` · dip −${_gluNum(f.median_dip_mmol, unit, f.median_dip_mgdl)}` : '';
+    return `<div class="meal-food"><b>${escapeHtml(String(f.description))}</b>` +
+      `<small>rise +${rise} ${escapeHtml(unit)} (${r0}–${r1})${dip}` +
+      ` · ${f.servings}× ${f.reliable ? '✓ reliable' : '(needs 3)'}</small></div>`;
+  }).join('');
+  if (withResp.length) {
+    const rows = withResp.slice().reverse().map(m => {
+      const r = m.response;
+      const rise = _gluNum(r.rise_mmol, unit, r.rise_mgdl);
+      const dipVal = r.dip_mmol != null ? _gluNum(r.dip_mmol, unit, r.dip_mgdl) : null;
+      const iauc = isMgdl
+        ? (r.iauc_mgdl_h ?? (r.iauc_mmol_h != null ? Math.round(r.iauc_mmol_h * _MMOL_TO_MGDL) : '–'))
+        : (r.iauc_mmol_h ?? '–');
+      return `<tr><td>${escapeHtml(m.eaten_at.slice(5, 16).replace('T', ' '))}</td>` +
+        `<td class="meal-name">${escapeHtml(String(m.description))}</td>` +
+        `<td>${m.carbs_g ?? '–'}</td><td>+${rise}</td><td>${r.time_to_peak_min}′</td>` +
+        `<td>${iauc}</td><td>${dipVal != null ? (dipVal > 0 ? '−' + dipVal : '0') : '–'}</td>` +
+        `<td>${escapeHtml((r.flags || []).join(', '))}</td></tr>`;
+    }).join('');
+    document.getElementById('meal-table').innerHTML =
+      `<table class="meal-table"><thead><tr><th>When</th><th>Meal</th><th>Carbs g</th><th>Rise (${escapeHtml(unit)})</th>` +
+      `<th>Peak</th><th>Area</th><th>Dip (${escapeHtml(unit)})</th><th>Flags</th></tr></thead><tbody>${rows}</tbody></table>`;
+  } else {
+    document.getElementById('meal-table').innerHTML = '';
+  }
+  const un = data?.unlogged_rises || [];
+  document.getElementById('meal-unlogged').innerHTML = un.length
+    ? `Unlogged rises (did you eat?): ` + un.slice(-6).map(u =>
+        `${escapeHtml(u.start.slice(5, 16).replace('T', ' '))} (+${_gluNum(u.rise_mmol, unit, u.rise_mgdl)} ${escapeHtml(unit)})`).join(' · ')
+    : '';
+}
+
+// ---- Sensor Planner (Journal tab) ----
+function renderSensorPlan(plan) {
+  const panel = document.getElementById('sensor-plan-panel');
+  if (!panel) return;
+  if (!plan || !plan.active) {
+    panel.hidden = true;
+    panel.innerHTML = '';
+    return;
+  }
+  panel.hidden = false;
+  {
+    const badges = [];
+    if (plan.day_of_sensor != null) {
+      const left = plan.days_left != null ? ` · ${plan.days_left}d left` : '';
+      badges.push(`<span class="peak-badge peak-good">Day ${plan.day_of_sensor}${left}</span>`);
+    }
+    if (plan.in_warmup_24h) {
+      badges.push(`<span class="peak-badge peak-warn">24h warm-up (excluded from metrics)</span>`);
+    }
+    const actionsHtml = (plan.next_actions || []).length
+      ? `<ul class="sensor-plan-list">${plan.next_actions.map(a => `<li>${escapeHtml(String(a))}</li>`).join('')}</ul>`
+      : '';
+    const staplesHtml = (plan.staples_to_repeat || []).length
+      ? `<div class="meal-staples" style="margin-top:8px"><small class="journal-hint" style="margin:auto 4px auto 0">Repeat staples:</small>` +
+        plan.staples_to_repeat.map(s => {
+          const name = typeof s === 'string' ? s : (s.description || s.name || '');
+          const n = typeof s === 'object' ? (s.clean_servings ?? s.servings) : null;
+          const count = n != null ? `${n}/3` : '';
+          return `<button type="button" class="meal-chip sensor-staple-chip" data-name="${escapeHtml(String(name))}">${escapeHtml(String(name))}${count ? `<small>${escapeHtml(count)}</small>` : ''}</button>`;
+        }).join('') + `</div>`
+      : '';
+    const phasesHtml = (plan.phases || []).length
+      ? `<div class="sensor-plan-phases">${plan.phases.map(ph => {
+          if (typeof ph === 'string') return `<div class="sensor-phase"><b>${escapeHtml(ph)}</b></div>`;
+          const cur = (ph.status === 'current' || ph.current || ph.active) ? ' current' : '';
+          const nm = ph.name || ph.label || ph.title || '';
+          const title = ph.days ? `Days ${ph.days}: ${nm}` : nm;
+          return `<div class="sensor-phase${cur}"><b>${escapeHtml(String(title))}</b><small>${escapeHtml(String(ph.goal || ph.description || ''))}</small></div>`;
+        }).join('')}</div>`
+      : '';
+    panel.innerHTML =
+      `<div class="sensor-plan-head"><h2>14-Day Sensor Planner</h2><div class="peak-time-badges" style="margin:0">${badges.join('')}</div></div>` +
+      actionsHtml + staplesHtml + phasesHtml;
+    panel.querySelectorAll('.sensor-staple-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        setJournalSubtab('experiment');
+        const desc = document.getElementById('meal-desc');
+        if (desc) {
+          desc.value = btn.dataset.name;
+          desc.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          desc.focus();
+        }
+      });
+    });
+  }
+}
+
+// ---- Energy & Focus Check-ins (Journal tab) ----
+const CHECKIN_FIELDS = ['energy', 'focus', 'hunger', 'mood'];
+
+function _checkinStatus(msg) {
+  const el = document.getElementById('checkin-status');
+  if (el) el.textContent = msg;
+}
+
+function _syncCheckinReadouts() {
+  for (const f of CHECKIN_FIELDS) {
+    const inp = document.getElementById(`checkin-${f}`);
+    const out = document.getElementById(`checkin-${f}-val`);
+    if (inp && out) out.textContent = `${inp.value} / 5`;
+    const row = document.querySelector(`.checkin-pill-row[data-field="${f}"]`);
+    if (row && inp) {
+      row.querySelectorAll('.checkin-pill').forEach(b => {
+        b.classList.toggle('active', b.dataset.val === String(inp.value));
+      });
+    }
+  }
+}
+
+function setJournalSubtab(tabId) {
+  const valid = ['notes', 'experiment', 'glucose', 'weighin'];
+  const id = valid.includes(tabId) ? tabId : 'notes';
+  document.querySelectorAll('#journal-subtabs .journal-subtab').forEach(btn => {
+    const on = btn.dataset.jtab === id;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('#tab-journal .journal-subpanel').forEach(panel => {
+    const on = panel.dataset.jpanel === id;
+    panel.hidden = !on;
+    panel.classList.toggle('active', on);
+  });
+  localStorage.setItem('journal-subtab', id);
+}
+
+(function initJournalSubtabs() {
+  const bar = document.getElementById('journal-subtabs');
+  if (!bar) return;
+  bar.querySelectorAll('.journal-subtab').forEach(btn => {
+    btn.addEventListener('click', () => setJournalSubtab(btn.dataset.jtab));
+  });
+  setJournalSubtab(localStorage.getItem('journal-subtab') || 'notes');
+  document.getElementById('jump-glucose-chart')?.addEventListener('click', () => {
+    document.querySelector('.tab-btn[data-tab="dashboard"]')?.click();
+    setTimeout(() => {
+      const sec = document.getElementById('glucose-section');
+      const grp = sec?.closest('.chart-group');
+      if (grp) grp.classList.remove('collapsed');
+      sec?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  });
+})();
+
+function renderJournalGlucoseLive(data, meals = []) {
+  const el = document.getElementById('journal-glucose-live');
+  if (!el) return;
+  renderJournalGlucoseChart(data, meals);
+  if (!data || !data.available || !(data.series || []).length) {
+    el.innerHTML = `<span class="journal-hint">No recent CGM readings in this window.</span>`;
+    return;
+  }
+  const unit = data.units || 'mmol/L';
+  const last = data.series[data.series.length - 1];
+  const lastVal = last?.v != null ? `${last.v} ${unit}` : '–';
+  const lastWhen = (data.last_reading || last?.t || '').slice(5, 16).replace('T', ' ');
+  const early = data.excluded?.early_sensor || 0;
+  const total = data.readings || 0;
+  const chips = [
+    `<div class="glucose-stat"><small>Latest</small><b>${escapeHtml(lastVal)}</b></div>`,
+    `<div class="glucose-stat"><small>Last reading</small><b>${escapeHtml(lastWhen || '–')}</b></div>`,
+    `<div class="glucose-stat"><small>Readings</small><b>${total}</b></div>`,
+  ];
+  if (early > 0 && early === total) {
+    chips.push(`<div class="glucose-stat muted"><small>Status</small><b>24h warm-up</b></div>`);
+  } else if (data.window?.tir_pct != null) {
+    chips.push(`<div class="glucose-stat"><small>In range</small><b>${data.window.tir_pct}%</b></div>`);
+  }
+  el.innerHTML = chips.join('');
+}
+
+// Compact last-24h CGM chart shown by default on Journal → Glucose, so the
+// sub-tab has something to look at beyond the stat chips.
+function renderJournalGlucoseChart(data, meals = []) {
+  const wrap = document.getElementById('journal-glucose-chart-wrap');
+  const caption = document.getElementById('journal-glucose-chart-caption');
+  const canvas = document.getElementById('journal-glucose-chart');
+  destroyAux('journalGlucose');
+  const series = data?.available ? (data.series || []) : [];
+  if (!wrap || !canvas || !series.length) {
+    if (wrap) wrap.hidden = true;
+    if (caption) caption.hidden = true;
+    return;
+  }
+  // Window: 24 h back from the newest reading (timestamps are local ISO strings).
+  const lastT = series[series.length - 1].t;
+  const lastMs = Date.parse(lastT.slice(0, 19));
+  const cutoff = new Date(lastMs - 24 * 3600 * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  const cutoffKey = `${cutoff.getFullYear()}-${pad(cutoff.getMonth() + 1)}-${pad(cutoff.getDate())}T${pad(cutoff.getHours())}:${pad(cutoff.getMinutes())}`;
+  const pts = Number.isFinite(lastMs) ? series.filter(p => p.t.slice(0, 16) >= cutoffKey) : series;
+  if (!pts.length) { wrap.hidden = true; if (caption) caption.hidden = true; return; }
+  wrap.hidden = false;
+  if (caption) caption.hidden = false;
+  auxCharts.journalGlucose = new Chart(canvas, _glucoseChartConfig(pts, meals, _glucoseRange(data), true));
+}
+
+async function loadCheckins() {
+  const list = document.getElementById('checkin-list');
+  const timeEl = document.getElementById('checkin-time');
+  const nudgeEl = document.getElementById('checkin-nudge');
+  const nudgeText = document.getElementById('checkin-nudge-text');
+  if (!list && !nudgeEl) return;
+  if (timeEl && !timeEl.value) timeEl.value = _localNowInput();
+  const day = (timeEl?.value || _localNowInput()).slice(0, 10);
+  try {
+    const res = await fetch(withUser(`/api/checkins?start=${day}&end=${day}`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (nudgeEl && nudgeText) {
+      const n = data.nudge;
+      const dot = document.getElementById('jtab-nudge-dot');
+      if (n) {
+        const hrs = Math.round((Number(n.minutes_ago || 0) / 60) * 10) / 10;
+        nudgeText.textContent = `You had "${n.description}" ~${hrs}h ago — how's your energy and focus right now?`;
+        nudgeEl.hidden = false;
+        if (dot) dot.hidden = false;
+      } else {
+        nudgeEl.hidden = true;
+        if (dot) dot.hidden = true;
+      }
+    }
+    if (!list) return;
+    const rows = data.checkins || [];
+    list.innerHTML = rows.length
+      ? rows.map(c => {
+          const metrics = CHECKIN_FIELDS
+            .filter(f => c[f] != null)
+            .map(f => `${f[0].toUpperCase() + f.slice(1)} ${c[f]}/5`)
+            .join(' · ');
+          const note = c.note ? ` — ${escapeHtml(String(c.note))}` : '';
+          return `<div class="meal-item" data-id="${c.id}">` +
+            `<span class="meal-when">${escapeHtml(String(c.checked_at || '').slice(11, 16))}</span>` +
+            `<span class="meal-name">${escapeHtml(metrics)}${note}</span>` +
+            `<button type="button" data-act="del">Delete</button></div>`;
+        }).join('')
+      : `<small class="journal-hint">No check-ins logged on ${escapeHtml(day)}.</small>`;
+    list.querySelectorAll('.meal-item [data-act="del"]').forEach(btn => {
+      btn.addEventListener('click', () => deleteCheckin(btn.closest('.meal-item').dataset.id));
+    });
+  } catch (e) {
+    console.error('Check-ins load failed:', e);
+  }
+}
+
+async function saveCheckin() {
+  const checked_at = document.getElementById('checkin-time')?.value;
+  if (!checked_at) { _checkinStatus('Add a time.'); return; }
+  const body = {
+    user: activeUser,
+    checked_at,
+    energy: Number(document.getElementById('checkin-energy').value),
+    focus: Number(document.getElementById('checkin-focus').value),
+    hunger: Number(document.getElementById('checkin-hunger').value),
+    mood: Number(document.getElementById('checkin-mood').value),
+    note: document.getElementById('checkin-note').value.trim() || null,
+  };
+  _checkinStatus('Saving…');
+  try {
+    const res = await fetch('/api/checkins', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+    _checkinStatus('Saved.');
+    document.getElementById('checkin-note').value = '';
+    for (const f of CHECKIN_FIELDS) {
+      const inp = document.getElementById(`checkin-${f}`);
+      if (inp) inp.value = '3';
+    }
+    _syncCheckinReadouts();
+    loadCheckins();
+    if (dashboardData?.date_range) {
+      loadPeakTime(dashboardData.date_range.start, dashboardData.date_range.end);
+    }
+  } catch (e) {
+    _checkinStatus(`Save failed: ${e.message}`);
+  }
+}
+
+async function deleteCheckin(id) {
+  if (!id) return;
+  try {
+    const r = await fetch(withUser(`/api/checkins/${id}`), { method: 'DELETE' });
+    _checkinStatus(r.ok ? 'Deleted.' : 'Delete failed.');
+    loadCheckins();
+  } catch (e) {
+    _checkinStatus(`Delete failed: ${e.message}`);
+  }
+}
+
+(function initCheckinForm() {
+  if (!document.getElementById('checkin-form')) return;
+  const timeEl = document.getElementById('checkin-time');
+  timeEl.value = _localNowInput();
+  timeEl.addEventListener('change', loadCheckins);
+  for (const f of CHECKIN_FIELDS) {
+    const inp = document.getElementById(`checkin-${f}`);
+    inp?.addEventListener('input', _syncCheckinReadouts);
+    document.querySelectorAll(`.checkin-pill-row[data-field="${f}"] .checkin-pill`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (inp) inp.value = btn.dataset.val;
+        _syncCheckinReadouts();
+      });
+    });
+  }
+  _syncCheckinReadouts();
+  document.getElementById('checkin-save')?.addEventListener('click', saveCheckin);
+  document.getElementById('checkin-nudge-btn')?.addEventListener('click', () => {
+    setJournalSubtab('experiment');
+    timeEl.value = _localNowInput();
+    const form = document.getElementById('checkin-form');
+    form?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+})();
+
+// ---- Meal log (Journal tab) ----
+const MEAL_MACROS = ['carbs_g', 'sugar_g', 'protein_g', 'fat_g', 'fibre_g', 'kcal'];
+let _mealEditId = null;
+let _mealSource = 'manual';
+let _mealEstimate = null;
+
+function _localNowInput() {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+}
+
+function _mealStatus(msg) { const el = document.getElementById('meal-status'); if (el) el.textContent = msg; }
+
+function _fillMealForm(m, source) {
+  if (m.description != null) document.getElementById('meal-desc').value = m.description;
+  for (const k of MEAL_MACROS) {
+    const el = document.getElementById(`meal-${k}`);
+    if (el && k in m) el.value = m[k] ?? '';
+  }
+  if (m.tags) document.getElementById('meal-tags').value = (Array.isArray(m.tags) ? m.tags : String(m.tags).split(',')).join(', ');
+  if (source) _mealSource = source;
+}
+
+function _resetMealForm() {
+  _mealEditId = null; _mealSource = 'manual'; _mealEstimate = null;
+  document.getElementById('meal-time').value = _localNowInput();
+  for (const id of ['meal-desc', 'meal-tags', 'meal-barcode', 'meal-grams', ...MEAL_MACROS.map(k => `meal-${k}`)]) {
+    const el = document.getElementById(id); if (el) el.value = '';
+  }
+  document.getElementById('meal-cancel').hidden = true;
+  const drawer = document.getElementById('meal-details-drawer');
+  if (drawer) drawer.open = false;
+}
+
+async function loadMealLog() {
+  const list = document.getElementById('meal-list');
+  if (!list) return;
+  const timeEl = document.getElementById('meal-time');
+  if (!timeEl.value) timeEl.value = _localNowInput();
+  const day = timeEl.value.slice(0, 10);
+  try {
+    const res = await fetch(withUser(`/api/meals?start=${day}&end=${day}`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const staples = document.getElementById('meal-staples');
+    const stapleRows = data.staples || [];
+    const quickSaveOn = localStorage.getItem('meal-quick-save') === '1';
+    staples.innerHTML = stapleRows.length
+      ? `<small class="journal-hint" style="margin:auto 4px auto 0">Quick re-log:</small>` +
+        `<label class="meal-quick-toggle" title="When ticked, tapping a meal chip logs it right now in one tap">` +
+          `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
+        `</label>` +
+        stapleRows.map((s, i) =>
+          `<button type="button" class="meal-chip" data-i="${i}">${escapeHtml(s.description)}<small>${s.n}×</small></button>`).join('')
+      : '';
+    const quickToggle = document.getElementById('meal-quick-save');
+    if (quickToggle) {
+      quickToggle.addEventListener('change', () => {
+        localStorage.setItem('meal-quick-save', quickToggle.checked ? '1' : '0');
+      });
+    }
+    staples.querySelectorAll('.meal-chip').forEach(btn => btn.addEventListener('click', () => {
+      const staple = stapleRows[+btn.dataset.i];
+      if (!staple) return;
+      _mealEditId = null;
+      const cancelBtn = document.getElementById('meal-cancel');
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (document.getElementById('meal-quick-save')?.checked) {
+        document.getElementById('meal-time').value = _localNowInput();
+        _fillMealForm(staple, 'repeat');
+        saveMeal();
+      } else {
+        _fillMealForm(staple, 'repeat');
+        _mealStatus('Filled from a recent meal — check the time and save.');
+      }
+    }));
+    const mealUnit = data.units || 'mmol/L';
+    list.innerHTML = (data.meals || []).length
+      ? data.meals.map(m => `<div class="meal-item" data-id="${m.id}">` +
+          `<span class="meal-when">${escapeHtml(m.eaten_at.slice(11, 16))}</span>` +
+          `<span class="meal-name">${escapeHtml(m.description)}${m.carbs_g != null ? ` · ${m.carbs_g} g carbs` : ''}</span>` +
+          `${data.glucose_available ? _respChip(m.response, mealUnit) : ''}` +
+          `<button type="button" data-act="edit">Edit</button><button type="button" data-act="del">Delete</button></div>`).join('')
+      : `<small class="journal-hint">No meals logged on ${escapeHtml(day)}.</small>`;
+    list.querySelectorAll('.meal-item').forEach(row => {
+      const meal = data.meals.find(m => String(m.id) === row.dataset.id);
+      row.querySelector('[data-act="edit"]').addEventListener('click', () => {
+        _resetMealForm();
+        _mealEditId = meal.id;
+        document.getElementById('meal-time').value = meal.eaten_at.slice(0, 16);
+        _fillMealForm(meal, meal.source);
+        const drawer = document.getElementById('meal-details-drawer');
+        if (drawer) drawer.open = true;
+        document.getElementById('meal-cancel').hidden = false;
+        _mealStatus('Editing — save to update.');
+      });
+      row.querySelector('[data-act="del"]').addEventListener('click', async () => {
+        if (!confirm(`Delete "${meal.description}"?`)) return;
+        const r = await fetch(withUser(`/api/meals/${meal.id}`), { method: 'DELETE' });
+        _mealStatus(r.ok ? 'Deleted.' : 'Delete failed.');
+        loadMealLog();
+      });
+    });
+  } catch (e) {
+    console.error('Meal log load failed:', e);
+  }
+}
+
+async function saveMeal() {
+  const eaten_at = document.getElementById('meal-time').value;
+  const description = document.getElementById('meal-desc').value.trim();
+  if (!eaten_at || !description) { _mealStatus('Add a time and a description.'); return; }
+  const body = { user: activeUser, eaten_at, description, source: _mealSource };
+  if (_mealEditId != null) body.id = _mealEditId;
+  if (_mealEstimate) body.estimate = _mealEstimate;
+  for (const k of MEAL_MACROS) {
+    const v = document.getElementById(`meal-${k}`).value;
+    body[k] = v === '' ? null : Number(v);
+  }
+  const tags = document.getElementById('meal-tags').value.split(',').map(t => t.trim()).filter(Boolean);
+  if (tags.length) body.tags = tags;
+  _mealStatus('Saving…');
+  try {
+    const res = await fetch('/api/meals', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+    _mealStatus('Saved.');
+    const keepTime = eaten_at;
+    _resetMealForm();
+    document.getElementById('meal-time').value = keepTime;
+    loadMealLog();
+    loadCheckins();
+  } catch (e) {
+    _mealStatus(`Save failed: ${e.message}`);
+  }
+}
+
+// Downscale to ≤1280 px JPEG: smaller upload, fewer image tokens, same estimate.
+function _shrinkImage(file, maxSide = 1280) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL('image/jpeg', 0.85).split(',')[1]);
+    };
+    img.onerror = () => reject(new Error('Could not read image'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+async function estimateMealPhotos(fileList) {
+  const files = Array.from(fileList || []).slice(0, 5);
+  if (!files.length) return;
+  const skipped = (fileList?.length || 0) - files.length;
+  const label = files.length === 1 ? 'photo' : `${files.length} photos`;
+  _mealStatus(`Estimating from ${label}…${skipped > 0 ? ' (using first 5)' : ''}`);
+  try {
+    const images = await Promise.all(
+      files.map(async file => ({ image_b64: await _shrinkImage(file), media_type: 'image/jpeg' }))
+    );
+    const note = document.getElementById('meal-desc').value.trim();
+    const res = await fetch('/api/meals/estimate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: activeUser, images, note }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+    const est = out.estimate;
+    _mealEstimate = est;
+    _fillMealForm(est, 'photo');
+    const drawer = document.getElementById('meal-details-drawer');
+    if (drawer) drawer.open = true;
+    const items = (est.items || []).map(i => i.grams ? `${i.name} ${Math.round(i.grams)} g` : i.name).join(', ');
+    _mealStatus(`Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} Check, then save.`);
+  } catch (e) {
+    _mealStatus(`Photo estimate failed: ${e.message}`);
+  }
+}
+
+async function lookupMealBarcode() {
+  const code = document.getElementById('meal-barcode').value.trim();
+  const grams = Number(document.getElementById('meal-grams').value) || null;
+  if (!code) { _mealStatus('Enter or scan a barcode.'); return; }
+  _mealStatus('Looking up…');
+  try {
+    const res = await fetch(`/api/meals/barcode/${encodeURIComponent(code)}`);
+    const p = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(p.detail || `HTTP ${res.status}`);
+    const g = grams || p.serving_g || 100;
+    const scaled = {};
+    for (const k of MEAL_MACROS) {
+      const v = p.per_100g?.[k];
+      scaled[k] = v == null ? '' : Math.round(v * g / 10) / 10;
+    }
+    const desc = document.getElementById('meal-desc');
+    _fillMealForm({ ...scaled, description: desc.value.trim() ? `${desc.value.trim()} + ${p.name}` : p.name }, 'barcode');
+    if (!grams) document.getElementById('meal-grams').value = g;
+    _mealStatus(`${p.name}: macros for ${g} g${grams ? '' : (p.serving_g ? ' (one serving)' : ' (per 100 g — set your grams)')}.`);
+  } catch (e) {
+    _mealStatus(`Barcode lookup failed: ${e.message}`);
+  }
+}
+
+async function scanBarcodePhoto(file) {
+  try {
+    const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
+    const codes = await detector.detect(await createImageBitmap(file));
+    if (!codes.length) { _mealStatus('No barcode found in that photo.'); return; }
+    document.getElementById('meal-barcode').value = codes[0].rawValue;
+    lookupMealBarcode();
+  } catch (e) {
+    _mealStatus(`Barcode scan failed: ${e.message}`);
+  }
+}
+
+(function initMealForm() {
+  if (!document.getElementById('meal-form')) return;
+  document.getElementById('meal-time').value = _localNowInput();
+  document.getElementById('meal-time').addEventListener('change', loadMealLog);
+  document.getElementById('meal-save').addEventListener('click', saveMeal);
+  document.getElementById('meal-cancel').addEventListener('click', () => { _resetMealForm(); _mealStatus(''); });
+  const camPhoto = document.getElementById('meal-photo-camera');
+  document.getElementById('meal-photo-camera-btn')?.addEventListener('click', () => camPhoto?.click());
+  camPhoto?.addEventListener('change', () => { if (camPhoto.files?.length) estimateMealPhotos(camPhoto.files); camPhoto.value = ''; });
+  const photo = document.getElementById('meal-photo');
+  document.getElementById('meal-photo-btn').addEventListener('click', () => photo.click());
+  photo.addEventListener('change', () => { if (photo.files?.length) estimateMealPhotos(photo.files); photo.value = ''; });
+  document.getElementById('meal-barcode-btn').addEventListener('click', lookupMealBarcode);
+  if ('BarcodeDetector' in window) {
+    const scan = document.getElementById('meal-barcode-scan');
+    const bphoto = document.getElementById('meal-barcode-photo');
+    scan.hidden = false;
+    scan.addEventListener('click', () => bphoto.click());
+    bphoto.addEventListener('change', () => { if (bphoto.files[0]) scanBarcodePhoto(bphoto.files[0]); bphoto.value = ''; });
+  }
+})();
+
+async function importGlucoseCsv() {
+  const input = document.getElementById('glucose-file');
+  const status = document.getElementById('glucose-import-status');
+  const file = input?.files?.[0];
+  if (!file) { status.textContent = 'Choose a LibreView CSV first.'; return; }
+  status.textContent = 'Importing…';
+  try {
+    const csv = await file.text();
+    const res = await fetch('/api/glucose/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: activeUser, csv }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+    status.textContent = `Imported ${body.imported} readings (${body.first} → ${body.last}).`;
+    input.value = '';
+    loadDashboard();
+  } catch (e) {
+    status.textContent = `Import failed: ${e.message}`;
+  }
+}
+document.getElementById('glucose-import-btn')?.addEventListener('click', importGlucoseCsv);
 
 // Per-limb muscle / fat history. Garmin Connect has no fields for these, so
 // they exist only in the local scale_readings extras.
@@ -4535,11 +5762,11 @@ function savePrefs(prefs) {
 // `match` list contains the section's own id or any descendant element id. The
 // final 'more' category is a catch-all so a newly-added chart is never lost.
 const CHART_CATEGORIES = [
-  { id: 'overview',    name: 'Overview',              match: ['trend-chart', 'research-scorecard'] },
+  { id: 'overview',    name: 'Overview',              match: ['trend-chart', 'peak-time-section', 'research-scorecard'] },
   { id: 'sleep',       name: 'Sleep',                 match: ['sleep-architecture-chart', 'sleep-window-chart', 'sleep-timeline-chart', 'sri-chart', 'social-jetlag', 'overnight-quality-section'] },
   { id: 'recovery',    name: 'Recovery & Stress',     match: ['recovery-chart', 'stress-chart', 'intraday-heatmap', 'anomaly-calendar', 'correlation-matrix', 'illness-radar-chart', 'recovery-debt-chart', 'inflammation-chart', 'resilience-chart', 'bb-decay-chart', 'stress-fingerprint-chart', 'overnight-hr-section'] },
   { id: 'activity',    name: 'Activity & Training',   match: ['activity-chart', 'acwr-chart', 'readiness-chart', 'heat-acclimation-section', 'hr-zones-chart', 'activity-map-section', 'step-cdf-chart', 'who-target-chart', 'fitness-guidelines-section'] },
-  { id: 'fitness',     name: 'Fitness & Body',        match: ['fitness-age-chart', 'fitness-trajectory-section', 'vo2-trajectory-chart', 'body-comp-chart', 'body-comp-detail-chart', 'scale-detail-section', 'scale-seg-muscle-section', 'scale-seg-fat-section'] },
+  { id: 'fitness',     name: 'Fitness & Body',        match: ['fitness-age-chart', 'fitness-trajectory-section', 'vo2-trajectory-chart', 'body-comp-chart', 'body-comp-detail-chart', 'scale-detail-section', 'scale-seg-muscle-section', 'scale-seg-fat-section', 'glucose-section', 'meal-response-section'] },
   { id: 'lifestyle',   name: 'Lifestyle & Behaviors', match: ['behavior-impact-chart', 'recovery-cost-chart', 'dose-container', 'caffeine-cutoff', 'habit-half-life', 'streak-calendar', 'cooccurrence-matrix', 'stress-triggers', 'migraine-root-cause'] },
   { id: 'environment', name: 'Environment',           match: ['environment-section', 'environment-aqi-chart', 'environment-pollen-chart', 'env-recovery-section', 'allergy-pollen-section', 'asthma-aq-section', 'ha-bedroom-section', 'bedroom-sleep-section'] },
   { id: 'cycle',       name: 'Menstrual Cycle',       match: ['menstrual-section', 'cycle-phase-section', 'cycle-day-section', 'cycle-calendar-section', 'cycle-sleep-section', 'cycle-stress-section', 'cycle-length-history-section', 'cycle-vitals-trend-section', 'cycle-phase-durations-section'] },

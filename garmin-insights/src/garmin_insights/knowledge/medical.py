@@ -1727,6 +1727,130 @@ INSIGHT_RULES: list[InsightRule] = [
         claim_strength="strong_association",
         confounders=["illness", "medication", "heat", "chronic_stress", "alcohol", "detraining"],
     ),
+
+    # ===== GLUCOSE & CGM =====
+    InsightRule(
+        name="post_meal_glucose_dip",
+        category="glucose",
+        trigger_behavior=None,
+        trigger_metric="glucose_mean_mmol",
+        comparison_metric=None,
+        direction="higher_is_worse",
+        description_template=(
+            "Recurring post-meal glucose dips ({count} meals, largest {max_dip_mmol:.1f} mmol/L "
+            "below baseline 2-4 h after eating)."
+        ),
+        research_citation="Wyatt et al., 2021, Nature Metabolism (PREDICT 2)",
+        research_summary=(
+            "Large glucose dips 2-4 h after eating predict hunger, energy slumps, and higher "
+            "subsequent intake better than peak rise alone. Confirmed in PREDICT 2 (n≈1,070); "
+            "check meal composition, sleep, exercise, and stress before attributing a slump."
+        ),
+        evidence_tier="B",
+        claim_strength="strong_association",
+        confounders=["meal_composition", "sleep_deprivation", "exercise", "stress"],
+    ),
+    InsightRule(
+        name="personal_glycaemic_variability",
+        category="glucose",
+        trigger_behavior=None,
+        trigger_metric="glucose_cv_pct",
+        comparison_metric=None,
+        direction="higher_is_worse",
+        description_template=(
+            "Glucose variability elevated (CV {value:.1f}%) or repeated high meal response."
+        ),
+        research_citation="Berry et al., 2020, Nature Medicine (PREDICT 1); Zeevi et al., 2015, Cell",
+        research_summary=(
+            "Post-meal glucose responses to identical foods vary widely between people and day to "
+            "day, so ≥3 clean servings are needed before calling a food a personal pattern. Driven "
+            "by sleep, activity, stress, meal timing, and individual metabolic response."
+        ),
+        evidence_tier="B",
+        claim_strength="strong_association",
+        confounders=["sleep_quality", "exercise", "stress", "meal_timing", "luteal_phase"],
+    ),
+    InsightRule(
+        name="sleep_glucose_response",
+        category="glucose",
+        trigger_behavior=None,
+        trigger_metric="glucose_tir_pct",
+        comparison_metric="sleepScore",
+        direction="lower_is_worse",
+        description_template=(
+            "Time in tight range dipped to {value:.1f}% — check prior night sleep quality and timing."
+        ),
+        research_citation="Tsereteli et al., 2022, Diabetologia",
+        research_summary=(
+            "Later bedtimes and poorer sleep quality are associated with higher next-morning "
+            "post-meal glucose excursions. Weigh prior sleep timing and quality before blaming "
+            "the breakfast food alone."
+        ),
+        evidence_tier="B",
+        claim_strength="strong_association",
+        confounders=["meal_composition", "caffeine", "stress", "circadian_phase"],
+    ),
+    InsightRule(
+        name="post_meal_walking_glucose",
+        category="glucose",
+        trigger_behavior="Post-meal walk",
+        trigger_metric="glucose_mean_mmol",
+        comparison_metric=None,
+        direction="correlation",
+        description_template=(
+            "Days with a post-meal walk show mean glucose {mean_with:.1f} vs {mean_without:.1f} mmol/L."
+        ),
+        research_citation="Buffey et al., 2022, Sports Medicine (meta-analysis)",
+        research_summary=(
+            "Light walking for 2-15 minutes soon after eating measurably blunts post-meal glucose "
+            "spikes and smooths insulin demand. Strongest when started within 30 minutes of a "
+            "carbohydrate-rich meal."
+        ),
+        evidence_tier="A",
+        claim_strength="causal",
+        confounders=["meal_carbs", "walk_timing", "intensity"],
+    ),
+    InsightRule(
+        name="late_eating_glucose_sleep",
+        category="glucose",
+        trigger_behavior=None,
+        trigger_metric="last_meal_hour",
+        comparison_metric="glucose_overnight_mmol",
+        direction="higher_is_worse",
+        description_template=(
+            "Late meals associate with higher overnight glucose and poorer sleep recovery."
+        ),
+        research_citation="Gu et al., 2020, J Clin Endocrinol Metab; Kinsey & Ormsbee, 2015, Nutrients",
+        research_summary=(
+            "Eating late in the evening elevates overnight glucose and impairs glucose tolerance "
+            "compared with the same meal eaten earlier. Late dinners also overlap with higher "
+            "nocturnal heart rate and reduced sleep quality."
+        ),
+        evidence_tier="B",
+        claim_strength="strong_association",
+        confounders=["alcohol", "meal_size", "bedtime_shift"],
+    ),
+    InsightRule(
+        name="cgm_accuracy_caveats",
+        category="glucose",
+        trigger_behavior=None,
+        trigger_metric="glucose_mean_mmol",
+        comparison_metric=None,
+        direction="correlation",
+        description_template=(
+            "CGM readings are personal-trend context (tight range 3.9-7.8 mmol/L / 70-140 mg/dL), not diagnostic."
+        ),
+        research_citation="Battelino et al., 2023, Lancet Diabetes Endocrinol; Shah et al., 2019, JCEM",
+        research_summary=(
+            "Consumer CGM measures interstitial fluid (~±10% error, 5-15 min lag) with day-1 drift "
+            "and overnight compression lows — use for personal trends, never diagnosis. Non-diabetic "
+            "tight range is 3.9-7.8 mmol/L (70-140 mg/dL)."
+        ),
+        evidence_tier="B",
+        claim_strength="strong_association",
+        measurement_confidence="medium",
+        confounders=["early_sensor_24h", "compression_low", "interstitial_lag"],
+    ),
 ]
 
 

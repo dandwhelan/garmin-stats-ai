@@ -42,12 +42,13 @@ from garmin_insights.tools.query_tools import QueryToolHandler, get_all_tools_an
 
 logger = logging.getLogger(__name__)
 
-# Tools that mutate memory / experiments. Omitted unless --allow-writes.
+# Tools that mutate memory / experiments / meal log. Omitted unless --allow-writes.
 WRITE_TOOL_NAMES = frozenset({
     "save_user_note",
     "save_daily_note",
     "start_experiment",
     "evaluate_experiment",
+    "log_meal",
 })
 
 _JSON_TO_PY = {
@@ -78,7 +79,10 @@ class AgentContext:
         except Exception as e:
             logger.warning("Cache refresh failed (non-fatal): %s", e)
         self.handler = QueryToolHandler(
-            repo=self._repo, memory=self._memory, analysis=self._analysis
+            repo=self._repo,
+            memory=self._memory,
+            analysis=self._analysis,
+            settings=self._settings,
         )
 
     @property

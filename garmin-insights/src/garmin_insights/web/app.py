@@ -80,16 +80,20 @@ async def lifespan(app: FastAPI):
 
 
 def _scrub_nan(obj: Any) -> Any:
-    """Recursively replace NaN/Inf floats with None so json.dumps doesn't raise.
+    """Recursively replace NaN/Inf floats with None and coerce NumPy scalars
+    to native Python types so FastAPI's jsonable_encoder / json.dumps never fail.
 
-    pandas surfaces missing numeric cells as NaN; FastAPI's default JSONResponse
-    rejects those. Applied globally so individual endpoints don't each need to
-    sanitise their payloads.
+    pandas/numpy surface missing numeric cells as NaN and counts as numpy.int64;
+    applied globally so individual endpoints don't each need to sanitise payloads.
     """
+    if isinstance(obj, bool):
+        return obj
     if isinstance(obj, float):
         if math.isnan(obj) or math.isinf(obj):
             return None
         return obj
+    if hasattr(obj, "item") and type(obj).__module__ == "numpy":
+        return _scrub_nan(obj.item())
     if isinstance(obj, dict):
         return {k: _scrub_nan(v) for k, v in obj.items()}
     if isinstance(obj, list):
@@ -140,6 +144,67 @@ class PromptRequest(BaseModel):
     focus: str | None = None
     start_date: str | None = None
     end_date: str | None = None
+
+
+class GlucoseImportRequest(BaseModel):
+    user: str = "default"
+    csv: str
+
+
+# A LibreView export is ~100 KB per sensor; this allows years of history.
+_GLUCOSE_IMPORT_MAX_CHARS = 20_000_000
+
+
+class MealRequest(BaseModel):
+    user: str = "default"
+    id: int | None = None
+    eaten_at: str
+    description: str
+    carbs_g: float | None = None
+    sugar_g: float | None = None
+    protein_g: float | None = None
+    fat_g: float | None = None
+    fibre_g: float | None = None
+    kcal: float | None = None
+    tags: list[str] | None = None
+    source: str = "manual"
+    estimate: dict | None = None
+
+
+class MealImage(BaseModel):
+    image_b64: str
+    media_type: str = "image/jpeg"
+
+
+class MealEstimateRequest(BaseModel):
+    user: str = "default"
+    image_b64: str | None = None
+    media_type: str = "image/jpeg"
+    images: list[MealImage] | None = None
+    note: str = ""
+
+
+class CheckinRequest(BaseModel):
+    user: str = "default"
+    id: int | None = None
+    checked_at: str
+    energy: int
+    focus: int | None = None
+    hunger: int | None = None
+    mood: int | None = None
+    note: str | None = None
+
+
+class ExperimentStartRequest(BaseModel):
+    user: str = "default"
+    name: str
+    hypothesis: str
+    behavior: str
+    metric: str
+    expected_direction: str = "increase"
+    lag_days: int = 1
+    min_days_per_arm: int = 5
+    source: str = "meals"
 
 
 class NoteRequest(BaseModel):
@@ -363,9 +428,20 @@ async def list_users():
     return {"users": [{"id": uid} for uid in _users.user_ids]}
 
 
-def _resolve_user_identity(settings) -> dict[str, str]:
+def _user_glucose_units(settings) -> str:
+    """Resolve a user's glucose unit preference ('mmol' or 'mgdl'), tolerating
+    lightweight test settings objects that omit normalised_glucose_units."""
+    raw = getattr(settings, "normalised_glucose_units", None)
+    if raw is None:
+        raw = getattr(settings, "glucose_units", "mmol")
+    return raw or "mmol"
+
+
+def _resolve_user_identity(settings) -> dict[str, Any]:
     """Derive a display name from settings: explicit display_name > email local
     part > 'User'. Returned alongside the email for the UI to show both."""
+    from garmin_insights.insights import glucose
+
     email = (settings.garminconnect_email or "").strip()
     explicit = (settings.display_name or "").strip()
     if explicit:
@@ -390,7 +466,8 @@ def _resolve_user_identity(settings) -> dict[str, str]:
     return {"name": name, "email": email, "biological_sex": sex,
             "tracks_cycle": sex.lower() == "female",
             "height_cm": (getattr(settings, "height_cm", "") or "").strip(),
-            "age": age}
+            "age": age,
+            "glucose_units": glucose.normalise_units(_user_glucose_units(settings))}
 
 
 def _tracks_cycle(settings) -> bool:
@@ -576,7 +653,7 @@ async def health_check(user: str = Query(default="default")):
             "user": _resolve_user_identity(bundle.agent._settings),
             "database": repo_health,
             "last_sync": _last_sync_iso(bundle.agent._settings.sqlite_db_path),
-            "model": bundle.agent._settings.claude_model,
+            "model": getattr(bundle.agent._settings, "active_model", bundle.agent._settings.claude_model),
             "sessions": _sessions.stats() if _sessions else {},
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
@@ -974,6 +1051,412 @@ async def environment(
     except Exception as ex:
         logger.exception("Environment query failed")
         raise HTTPException(status_code=500, detail=str(ex))
+
+
+@app.get("/api/glucose")
+async def glucose_data(
+    user: str = Query(default="default"),
+    start: str | None = Query(default=None),
+    end: str | None = Query(default=None),
+):
+    """CGM glucose for the window: per-day metrics, window stats and a chart series.
+
+    Early-sensor and compression-low readings are flagged in the series and
+    excluded from the metrics. `available: false` when there are no readings.
+    """
+    from garmin_insights.insights import glucose
+
+    bundle = await _require_user(user)
+    s, e = _resolve_range(start, end, default_days=14)
+    units = _user_glucose_units(bundle.agent._settings)
+    loop = asyncio.get_event_loop()
+    try:
+        res = await loop.run_in_executor(None, glucose.summary, bundle.agent._repo.db_path, s, e)
+        return glucose.convert_glucose_summary(res, units)
+    except Exception as ex:
+        logger.exception("Glucose query failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+@app.get("/api/glucose/insights")
+async def glucose_insights(
+    user: str = Query(default="default"),
+    start: str | None = Query(default=None),
+    end: str | None = Query(default=None),
+):
+    """Consolidated meal/glucose insights: late-meal sleep impact, personal
+    suggestions, 14-day sensor plan, female-gated cycle context, and meal
+    response model."""
+    from garmin_insights.insights import glucose, meals, suggestions
+
+    bundle = await _require_user(user)
+    s, e = _resolve_range(start, end, default_days=30)
+    db = bundle.agent._repo.db_path
+    settings = bundle.agent._settings
+    sex = getattr(settings, "biological_sex", None)
+    units = _user_glucose_units(settings)
+
+    def _compute() -> dict[str, Any]:
+        late_meals = meals.late_meal_sleep_analysis(db, s, e)
+        suggestions_res = suggestions.generate_suggestions(db, s, e, biological_sex=sex)
+        plan = suggestions.sensor_plan(db)
+        cycle = suggestions.cycle_glucose_context(db, s, e, biological_sex=sex)
+        model = suggestions.fit_and_predict_meal_response(db)
+        return {
+            "start": s,
+            "end": e,
+            "units": glucose.normalise_units(units),
+            "late_meals": late_meals,
+            "suggestions": suggestions_res,
+            "sensor_plan": plan,
+            "cycle": cycle,
+            "model": model,
+        }
+
+    loop = asyncio.get_event_loop()
+    try:
+        return await loop.run_in_executor(None, _compute)
+    except Exception as ex:
+        logger.exception("Glucose insights query failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+@app.post("/api/glucose/import")
+async def glucose_import(req: GlucoseImportRequest):
+    """Import a LibreView glucose CSV export into glucose_readings.
+
+    Idempotent (keyed on timestamp + source), so re-importing an overlapping
+    export is safe. Rebuilds the daily-summary cache for the imported days so
+    the glucose metrics reach the dashboard and the agent immediately.
+    """
+    from garmin_insights.insights import glucose
+
+    bundle = await _require_user(req.user)
+    if len(req.csv) > _GLUCOSE_IMPORT_MAX_CHARS:
+        raise HTTPException(status_code=413, detail="File too large")
+    try:
+        rows = glucose.parse_libreview_csv(req.csv)
+    except glucose.GlucoseImportError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    db_path = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    written = await loop.run_in_executor(None, glucose.upsert_readings, db_path, rows)
+
+    first = datetime.strptime(min(r["time"] for r in rows), "%Y-%m-%dT%H:%M:%SZ")
+    last = datetime.strptime(max(r["time"] for r in rows), "%Y-%m-%dT%H:%M:%SZ")
+    # Local-day keys can sit a day either side of the UTC stamp.
+    today = datetime.now()
+    start_d = max(first - timedelta(days=1), last - timedelta(days=MAX_RANGE_DAYS))
+    end_d = min(last + timedelta(days=1), today)
+    rebuilt = 0
+    if start_d <= end_d:
+        try:
+            rebuilt = await loop.run_in_executor(
+                None,
+                lambda: bundle.agent._cache.build_range(
+                    start_d.strftime("%Y-%m-%d"), end_d.strftime("%Y-%m-%d"), force=True
+                ),
+            )
+        except Exception:
+            logger.exception("Cache rebuild after glucose import failed")
+    return {
+        "imported": written,
+        "first": first.strftime("%Y-%m-%d"),
+        "last": last.strftime("%Y-%m-%d"),
+        "days_rebuilt": rebuilt,
+    }
+
+
+def _rebuild_days(bundle, *dates: str) -> None:
+    """Force-rebuild the daily-summary cache for the given local dates."""
+    days = sorted({d for d in dates if d})
+    if not days:
+        return
+    try:
+        bundle.agent._cache.build_range(days[0], days[-1], force=True)
+    except Exception:
+        logger.exception("Cache rebuild for %s failed", days)
+
+
+@app.get("/api/meals")
+async def meals_list(
+    user: str = Query(default="default"),
+    start: str | None = Query(default=None),
+    end: str | None = Query(default=None),
+):
+    """Logged meals with their glucose responses, per-food medians, unlogged
+    glucose rises (possible missed logs) and one-tap staple suggestions."""
+    from garmin_insights.insights import glucose, meals
+
+    bundle = await _require_user(user)
+    s, e = _resolve_range(start, end, default_days=14)
+    db = bundle.agent._repo.db_path
+    units = _user_glucose_units(bundle.agent._settings)
+    loop = asyncio.get_event_loop()
+    try:
+        result = await loop.run_in_executor(None, meals.analyse, db, s, e)
+        result["staples"] = await loop.run_in_executor(None, meals.recent_staples, db)
+        return glucose.convert_meals_payload(result, units)
+    except Exception as ex:
+        logger.exception("Meals query failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+@app.post("/api/meals")
+async def meals_save(req: MealRequest):
+    """Create (no id) or update a meal; rebuilds the affected day's summary."""
+    from garmin_insights.insights import meals
+
+    bundle = await _require_user(req.user)
+    db = bundle.agent._repo.db_path
+    payload = req.model_dump(exclude={"user", "id"})
+    loop = asyncio.get_event_loop()
+    old_date = None
+    if req.id is not None:
+        existing = await loop.run_in_executor(None, meals.get_meal, db, req.id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Meal not found")
+        old_date = existing["date"]
+    try:
+        meal_id = await loop.run_in_executor(None, meals.save_meal, db, payload, req.id)
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    saved = await loop.run_in_executor(None, meals.get_meal, db, meal_id)
+    await loop.run_in_executor(None, _rebuild_days, bundle, saved["date"], old_date)
+    return {"id": meal_id, "meal": saved}
+
+
+@app.delete("/api/meals/{meal_id}")
+async def meals_delete(meal_id: int, user: str = Query(default="default")):
+    from garmin_insights.insights import meals
+
+    bundle = await _require_user(user)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    existing = await loop.run_in_executor(None, meals.get_meal, db, meal_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Meal not found")
+    await loop.run_in_executor(None, meals.delete_meal, db, meal_id)
+    await loop.run_in_executor(None, _rebuild_days, bundle, existing["date"])
+    return {"deleted": True, "id": meal_id}
+
+
+@app.post("/api/meals/estimate")
+async def meals_estimate(req: MealEstimateRequest):
+    """Vision estimate of 1..5 meal photos (items, macros, tags).
+
+    Uses Gemini when ``GEMINI_API_KEY`` is configured, otherwise falls back to
+    Anthropic. Nothing is saved — the browser fills the meal form with the
+    estimate for the user to correct, then saves it with source="photo".
+    """
+    from garmin_insights.insights import meals
+
+    bundle = await _require_user(req.user)
+    settings = bundle.agent._settings
+    if req.images:
+        imgs = [(im.image_b64, im.media_type) for im in req.images]
+    elif req.image_b64:
+        imgs = [(req.image_b64, req.media_type)]
+    else:
+        raise HTTPException(status_code=400, detail="At least one image is required")
+    if len(imgs) > meals.MAX_PHOTOS:
+        raise HTTPException(status_code=400, detail=f"At most {meals.MAX_PHOTOS} photos allowed")
+    max_b64 = meals.MAX_IMAGE_BYTES * 4 // 3 + 8
+    for img_b64, _ in imgs:
+        if len(img_b64) > max_b64:
+            raise HTTPException(status_code=413, detail="Image larger than 5 MB")
+
+    gemini_key = (getattr(settings, "gemini_api_key", "") or "").strip()
+    loop = asyncio.get_event_loop()
+    if gemini_key:
+        gemini_model = getattr(settings, "gemini_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
+        try:
+            est = await loop.run_in_executor(
+                None, meals.estimate_from_photos_gemini, gemini_key, gemini_model, imgs, req.note,
+            )
+        except ValueError as ex:
+            raise HTTPException(status_code=400, detail=str(ex))
+        except Exception as ex:
+            logger.exception("Meal photo estimate (Gemini) failed")
+            raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
+        return {"estimate": est, "provider": "gemini"}
+
+    client = getattr(bundle.agent, "_client", None)
+    if client is None:
+        if not getattr(settings, "anthropic_api_key", ""):
+            raise HTTPException(status_code=503, detail="Set GEMINI_API_KEY or ANTHROPIC_API_KEY")
+        import anthropic
+        client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    try:
+        est = await loop.run_in_executor(
+            None, meals.estimate_from_photos, client, settings.claude_model,
+            imgs, req.note,
+        )
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    except Exception as ex:
+        logger.exception("Meal photo estimate failed")
+        raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
+    return {"estimate": est, "provider": "anthropic"}
+
+
+@app.get("/api/meals/barcode/{code}")
+async def meals_barcode(code: str):
+    """Open Food Facts lookup: per-100 g macros + serving size for a barcode."""
+    from garmin_insights.insights import meals
+
+    loop = asyncio.get_event_loop()
+    try:
+        product = await loop.run_in_executor(None, meals.lookup_barcode, code)
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    except Exception as ex:
+        logger.warning("Open Food Facts lookup failed: %s", ex)
+        raise HTTPException(status_code=502, detail="Open Food Facts lookup failed")
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found on Open Food Facts")
+    return product
+
+
+@app.get("/api/checkins")
+async def checkins_list(
+    user: str = Query(default="default"),
+    start: str | None = Query(default=None),
+    end: str | None = Query(default=None),
+):
+    """Subjective energy/focus/hunger/mood check-ins for the window plus any
+    pending post-meal check-in nudge."""
+    from garmin_insights.insights import checkins
+
+    bundle = await _require_user(user)
+    s, e = _resolve_range(start, end, default_days=14)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    try:
+        items = await loop.run_in_executor(None, checkins.get_checkins, db, s, e)
+        nudge = await loop.run_in_executor(None, checkins.pending_meal_nudge, db)
+        return {"start": s, "end": e, "checkins": items, "nudge": nudge}
+    except Exception as ex:
+        logger.exception("Check-ins query failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+@app.post("/api/checkins")
+async def checkins_save(req: CheckinRequest):
+    """Create (no id) or update a check-in; rebuilds the affected day's summary."""
+    from garmin_insights.insights import checkins
+
+    bundle = await _require_user(req.user)
+    db = bundle.agent._repo.db_path
+    payload = req.model_dump(exclude={"user", "id"})
+    loop = asyncio.get_event_loop()
+    old_date = None
+    if req.id is not None:
+        existing = await loop.run_in_executor(None, checkins.get_checkin, db, req.id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Check-in not found")
+        old_date = existing["date"]
+    try:
+        cid = await loop.run_in_executor(None, checkins.save_checkin, db, payload, req.id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Check-in not found")
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    saved = await loop.run_in_executor(None, checkins.get_checkin, db, cid)
+    await loop.run_in_executor(None, _rebuild_days, bundle, saved["date"], old_date)
+    return {"id": cid, "checkin": saved}
+
+
+@app.delete("/api/checkins/{checkin_id}")
+async def checkins_delete(checkin_id: int, user: str = Query(default="default")):
+    from garmin_insights.insights import checkins
+
+    bundle = await _require_user(user)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    existing = await loop.run_in_executor(None, checkins.get_checkin, db, checkin_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Check-in not found")
+    await loop.run_in_executor(None, checkins.delete_checkin, db, checkin_id)
+    await loop.run_in_executor(None, _rebuild_days, bundle, existing["date"])
+    return {"deleted": True, "id": checkin_id}
+
+
+@app.get("/api/peak-time")
+async def peak_time_profile(
+    user: str = Query(default="default"),
+    start: str | None = Query(default=None),
+    end: str | None = Query(default=None),
+):
+    """Personal hourly performance/energy profile across waking hours."""
+    from garmin_insights.insights import peak_time
+
+    bundle = await _require_user(user)
+    s, e = _resolve_range(start, end, default_days=30)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    try:
+        return await loop.run_in_executor(None, peak_time.compute_peak_time_profile, db, s, e)
+    except Exception as ex:
+        logger.exception("Peak-time profile query failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+@app.post("/api/experiments/start")
+async def experiments_start(req: ExperimentStartRequest):
+    """Start a new N-of-1 lifestyle or meal experiment (one-tap from suggestions)."""
+    import sqlite3
+
+    bundle = await _require_user(req.user)
+    if req.expected_direction not in ("increase", "decrease"):
+        raise HTTPException(
+            status_code=400,
+            detail="expected_direction must be 'increase' or 'decrease'",
+        )
+    if req.source not in ("lifestyle", "meals"):
+        raise HTTPException(
+            status_code=400,
+            detail="source must be 'lifestyle' or 'meals'",
+        )
+    name = req.name.strip()
+    hypothesis = req.hypothesis.strip()
+    behavior = req.behavior.strip()
+    metric = req.metric.strip()
+    if not name or not hypothesis or not behavior or not metric:
+        raise HTTPException(
+            status_code=400,
+            detail="name, hypothesis, behavior, and metric are required",
+        )
+    if req.lag_days < 0 or req.min_days_per_arm < 1:
+        raise HTTPException(
+            status_code=400,
+            detail="lag_days must be >= 0 and min_days_per_arm must be >= 1",
+        )
+
+    loop = asyncio.get_event_loop()
+    try:
+        exp_id = await loop.run_in_executor(
+            None,
+            lambda: bundle.agent._memory.create_experiment(
+                name=name,
+                hypothesis=hypothesis,
+                behavior=behavior,
+                metric=metric,
+                expected_direction=req.expected_direction,
+                lag_days=req.lag_days,
+                min_days_per_arm=req.min_days_per_arm,
+                source=req.source,
+            ),
+        )
+    except sqlite3.IntegrityError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"An experiment named '{name}' already exists",
+        )
+    except Exception as ex:
+        logger.exception("Experiment creation failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+    return {"id": exp_id, "name": name, "status": "active", "source": req.source}
 
 
 @app.get("/api/ha_sensors")

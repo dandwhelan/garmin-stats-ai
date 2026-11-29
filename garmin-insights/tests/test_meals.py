@@ -1,0 +1,615 @@
+"""Meal log: storage, glucose-response maths, flags, food summary,
+unlogged rises, Open Food Facts parsing, photo estimate, API + agent tool."""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import types
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+import pytest
+
+from garmin_insights.insights import checkins, glucose, meals, overnight
+
+
+@pytest.fixture(autouse=True)
+def _utc_zone(monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    overnight._system_zone.cache_clear()
+    yield
+    overnight._system_zone.cache_clear()
+
+
+def _seed_curve(db: str, start: datetime, days: int, meal_hours=(), amp=3.0, dip=0.0, step=5):
+    """Flat 5.0 with a spike (peak at +45 min) and optional dip at +150 min after each meal."""
+    rows = []
+    n = days * 24 * 60 // step
+    for i in range(n):
+        t = start + timedelta(minutes=i * step)
+        v = 5.0
+        for mh in meal_hours:
+            for d in range(days):
+                m0 = start + timedelta(days=d, hours=mh)
+                x = (t - m0).total_seconds() / 60
+                if 0 <= x <= 120:
+                    v += amp * math.exp(-((x - 45) ** 2) / (2 * 20 ** 2))
+                if 120 < x <= 210 and dip:
+                    v -= dip * math.exp(-((x - 160) ** 2) / (2 * 20 ** 2))
+        rows.append({"time": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": "nightscout",
+                     "mg_dl": round(v * glucose.MGDL_PER_MMOL, 1), "sensor_id": "A"})
+    glucose.upsert_readings(db, rows)
+
+
+def _meal(db, when: datetime, desc="Porridge", **kw):
+    return meals.save_meal(db, {"eaten_at": when.strftime("%Y-%m-%dT%H:%M"), "description": desc, **kw})
+
+
+START = datetime(2026, 11, 1, tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Storage
+# ---------------------------------------------------------------------------
+def test_save_get_update_delete(tmp_path):
+    db = str(tmp_path / "m.db")
+    mid = _meal(db, datetime(2026, 11, 3, 8, 0), carbs_g="45", tags=["Wholegrain", "fruit"])
+    got = meals.get_meal(db, mid)
+    assert got["carbs_g"] == 45.0 and got["date"] == "2026-11-03"
+    assert got["tags"] == ["wholegrain", "fruit"]
+    meals.save_meal(db, {"eaten_at": "2026-11-03T08:30", "description": "Porridge + honey"}, mid)
+    assert meals.get_meal(db, mid)["description"] == "Porridge + honey"
+    assert "carbs_g" not in meals.get_meal(db, mid)
+    assert meals.delete_meal(db, mid) is True
+    assert meals.get_meal(db, mid) is None
+
+
+def test_save_validates(tmp_path):
+    db = str(tmp_path / "m.db")
+    with pytest.raises(ValueError):
+        meals.save_meal(db, {"eaten_at": "yesterday", "description": "x"})
+    with pytest.raises(ValueError):
+        meals.save_meal(db, {"eaten_at": "2026-11-03T08:00", "description": "  "})
+    with pytest.raises(KeyError):
+        meals.save_meal(db, {"eaten_at": "2026-11-03T08:00", "description": "x"}, 999)
+
+
+def test_staples_rank_by_count_with_latest_macros(tmp_path, monkeypatch):
+    db = str(tmp_path / "m.db")
+    today = datetime.now().replace(hour=8, minute=0, second=0, microsecond=0)
+    _meal(db, today - timedelta(days=3), "Porridge", carbs_g=40)
+    _meal(db, today - timedelta(days=2), "porridge", carbs_g=50)
+    _meal(db, today - timedelta(days=1), "Toast", carbs_g=30)
+    staples = meals.recent_staples(db)
+    assert staples[0]["n"] == 2 and staples[0]["carbs_g"] == 50
+    assert staples[1]["description"] == "Toast"
+
+
+def test_daily_meal_metrics(tmp_path):
+    db = str(tmp_path / "m.db")
+    _meal(db, datetime(2026, 11, 3, 8, 0), carbs_g=40)
+    _meal(db, datetime(2026, 11, 3, 20, 30), "Pasta", carbs_g=80)
+    d = meals.daily_meal_metrics(db, "2026-11-03", "2026-11-03")["2026-11-03"]
+    assert d == {"meals_logged": 2, "meal_carbs_g": 120.0, "first_meal_hour": 8.0, "last_meal_hour": 20.5}
+
+
+# ---------------------------------------------------------------------------
+# Response maths
+# ---------------------------------------------------------------------------
+def test_response_rise_peak_iauc_and_dip(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=3, meal_hours=(12,), amp=3.0, dip=1.0)
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Pasta")
+    out = meals.analyse(db, "2026-11-02", "2026-11-02")
+    r = out["meals"][0]["response"]
+    assert r["baseline_mmol"] == 5.0
+    assert r["rise_mmol"] == pytest.approx(3.0, abs=0.1)
+    assert r["time_to_peak_min"] == 45
+    # Gaussian area: 3 * 20 * sqrt(2π) mmol·min ≈ 150 → 2.5 mmol/L·h
+    assert r["iauc_mmol_h"] == pytest.approx(2.5, abs=0.15)
+    assert r["dip_mmol"] == pytest.approx(1.0, abs=0.15)
+    assert r["flags"] == []
+
+
+def test_no_dip_reported_as_zero(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=3, meal_hours=(12,), amp=2.0)
+    _meal(db, datetime(2026, 11, 2, 12, 0))
+    r = meals.analyse(db, "2026-11-02", "2026-11-02")["meals"][0]["response"]
+    assert r["dip_mmol"] == 0.0
+
+
+def test_overlap_and_exercise_flags_excluded_from_foods(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=3, meal_hours=(12,))
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Pasta")
+    _meal(db, datetime(2026, 11, 2, 13, 0), "Cake")
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE activity_summary (activity_id INTEGER PRIMARY KEY, time TEXT, elapsed_duration REAL)")
+    conn.execute("INSERT INTO activity_summary VALUES (1, '2026-11-02T12:30:00', 1800)")
+    conn.commit(); conn.close()
+    out = meals.analyse(db, "2026-11-02", "2026-11-02")
+    flags = {m["description"]: m["response"]["flags"] for m in out["meals"]}
+    assert "overlap" in flags["Pasta"] and "exercise" in flags["Pasta"]
+    assert out["foods"] == []
+
+
+def test_no_response_without_coverage(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=1)
+    _meal(db, datetime(2026, 11, 5, 12, 0))
+    out = meals.analyse(db, "2026-11-05", "2026-11-05")
+    assert "response" not in out["meals"][0]
+
+
+def test_food_summary_reliable_after_three(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=5, meal_hours=(8,), amp=2.0)
+    for d in (1, 2, 3):
+        _meal(db, datetime(2026, 11, 1 + d, 8, 0), "Porridge")
+    _meal(db, datetime(2026, 11, 5, 8, 0), "Toast")
+    foods = {f["description"]: f for f in meals.analyse(db, "2026-11-01", "2026-11-05")["foods"]}
+    assert foods["Porridge"]["servings"] == 3 and foods["Porridge"]["reliable"] is True
+    assert foods["Toast"]["reliable"] is False
+    assert foods["Porridge"]["median_rise_mmol"] == pytest.approx(2.0, abs=0.1)
+
+
+def test_unlogged_rise_detected_only_without_meal(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=3, meal_hours=(12, 16), amp=3.0)
+    _meal(db, datetime(2026, 11, 2, 12, 0))
+    rises = meals.analyse(db, "2026-11-02", "2026-11-02")["unlogged_rises"]
+    assert len(rises) == 1
+    assert rises[0]["start"].startswith("2026-11-02T1")
+    assert "T16" in rises[0]["start"] or "T15" in rises[0]["start"] or rises[0]["peak_at"].startswith("2026-11-02T16")
+
+
+# ---------------------------------------------------------------------------
+# Open Food Facts + photo estimate
+# ---------------------------------------------------------------------------
+class _Resp:
+    def __init__(self, status, body):
+        self.status_code, self._body = status, body
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+
+def test_lookup_barcode_parses_off(monkeypatch):
+    body = {"status": 1, "product": {
+        "product_name": "Oat Bar", "brands": "Acme, Other", "serving_quantity": "35",
+        "nutriments": {"carbohydrates_100g": 60, "sugars_100g": 20, "proteins_100g": 8,
+                       "fat_100g": 15, "fiber_100g": 6, "energy-kcal_100g": 420}}}
+    monkeypatch.setattr(meals.requests, "get", lambda *a, **k: _Resp(200, body))
+    p = meals.lookup_barcode("5000 1234 5678 9")
+    assert p["name"] == "Acme Oat Bar" and p["serving_g"] == 35
+    assert p["per_100g"]["carbs_g"] == 60 and p["per_100g"]["kcal"] == 420
+
+
+def test_lookup_barcode_not_found_and_invalid(monkeypatch):
+    monkeypatch.setattr(meals.requests, "get", lambda *a, **k: _Resp(200, {"status": 0}))
+    assert meals.lookup_barcode("12345678") is None
+    with pytest.raises(ValueError):
+        meals.lookup_barcode("12")
+
+
+class _FakeClient:
+    def __init__(self, est):
+        self.est, self.calls = est, []
+        self.messages = self
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        return types.SimpleNamespace(content=[types.SimpleNamespace(type="tool_use", input=self.est)])
+
+
+def test_estimate_from_photo_forces_tool_and_cleans(tmp_path):
+    client = _FakeClient({"description": "Porridge", "carbs_g": 52.345, "protein_g": 10,
+                          "fat_g": 7, "kcal": 320, "confidence": "medium", "tags": ["Wholegrain"]})
+    est = meals.estimate_from_photo(client, "m", "aGVsbG8=", "image/jpeg", "with honey")
+    assert est["carbs_g"] == 52.3 and est["tags"] == ["wholegrain"]
+    call = client.calls[0]
+    assert call["tool_choice"] == {"type": "tool", "name": "record_meal_estimate"}
+    assert call["messages"][0]["content"][0]["type"] == "image"
+    assert "with honey" in call["messages"][0]["content"][1]["text"]
+
+
+def test_estimate_rejects_bad_input():
+    with pytest.raises(ValueError):
+        meals.estimate_from_photo(_FakeClient({}), "m", "aGVsbG8=", "image/tiff")
+    with pytest.raises(ValueError):
+        meals.estimate_from_photo(_FakeClient({}), "m", "not base64!!", "image/jpeg")
+
+
+# ---------------------------------------------------------------------------
+# API + agent tool + cache
+# ---------------------------------------------------------------------------
+def test_api_meal_crud_and_summary_merge(api_client):
+    day = (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d")
+    r = api_client.post("/api/meals", json={"user": "default", "eaten_at": f"{day}T19:45",
+                                            "description": "Curry", "carbs_g": 90})
+    assert r.status_code == 200, r.text
+    mid = r.json()["id"]
+    listing = api_client.get(f"/api/meals?user=default&start={day}&end={day}").json()
+    assert listing["meals"][0]["description"] == "Curry"
+    assert listing["staples"][0]["description"] == "Curry"
+    dash = api_client.get(f"/api/dashboard?user=default&start={day}&end={day}").json()
+    s = next(x for x in dash["summaries"] if x["date"] == day)
+    assert s["last_meal_hour"] == 19.75 and s["meal_carbs_g"] == 90
+
+    r = api_client.post("/api/meals", json={"user": "default", "id": mid, "eaten_at": f"{day}T20:00",
+                                            "description": "Curry"})
+    assert r.json()["meal"]["eaten_at"].endswith("20:00")
+    assert api_client.delete(f"/api/meals/{mid}?user=default").json()["deleted"] is True
+    assert api_client.delete(f"/api/meals/{mid}?user=default").status_code == 404
+
+
+def test_api_meal_validation(api_client):
+    assert api_client.post("/api/meals", json={"user": "default", "eaten_at": "nope",
+                                               "description": "x"}).status_code == 400
+    assert api_client.post("/api/meals", json={"user": "default", "id": 12345, "eaten_at": "2026-11-01T08:00",
+                                               "description": "x"}).status_code == 404
+
+
+def test_api_estimate_uses_agent_client(api_client, monkeypatch):
+    from garmin_insights.web import app as app_module
+
+    bundle = app_module._users.get("default")
+    bundle.agent._client = _FakeClient({"description": "Toast", "carbs_g": 30, "protein_g": 5,
+                                        "fat_g": 3, "kcal": 170, "confidence": "high"})
+    bundle.agent._settings.claude_model = "test-model"
+    r = api_client.post("/api/meals/estimate", json={"user": "default", "image_b64": "aGVsbG8="})
+    assert r.status_code == 200, r.text
+    assert r.json()["estimate"]["description"] == "Toast"
+    assert bundle.agent._client.calls[0]["model"] == "test-model"
+
+    # Multi-photo payload sends every image block in one request and enforces MAX_PHOTOS.
+    r2 = api_client.post("/api/meals/estimate", json={
+        "user": "default",
+        "images": [
+            {"image_b64": "aGVsbG8=", "media_type": "image/jpeg"},
+            {"image_b64": "d29ybGQ=", "media_type": "image/png"},
+        ],
+        "note": "plate + packet",
+    })
+    assert r2.status_code == 200, r2.text
+    content = bundle.agent._client.calls[1]["messages"][0]["content"]
+    img_blocks = [b for b in content if b["type"] == "image"]
+    assert len(img_blocks) == 2
+    assert img_blocks[1]["source"]["media_type"] == "image/png"
+    assert "Multiple photos" in content[-1]["text"]
+
+    # Validation: empty and > MAX_PHOTOS rejected cleanly.
+    assert api_client.post("/api/meals/estimate", json={"user": "default"}).status_code == 400
+    too_many = [{"image_b64": "aGVsbG8="} for _ in range(meals.MAX_PHOTOS + 1)]
+    assert api_client.post("/api/meals/estimate", json={"user": "default", "images": too_many}).status_code == 400
+
+
+def test_api_estimate_prefers_gemini_when_configured(api_client, monkeypatch):
+    from garmin_insights.web import app as app_module
+
+    captured = {}
+
+    class _FakeResp:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "candidates": [{
+                    "content": {
+                        "parts": [{
+                            "text": json.dumps({
+                                "description": "Skyr bowl with berries and granola",
+                                "items": [{"name": "skyr", "grams": 150}],
+                                "carbs_g": 42, "sugar_g": 18, "protein_g": 20,
+                                "fat_g": 8, "fibre_g": 6, "kcal": 325,
+                                "tags": ["Dairy", "Fruit"], "confidence": "medium",
+                                "notes": "estimated granola portion",
+                            })
+                        }]
+                    }
+                }]
+            }
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return _FakeResp()
+
+    monkeypatch.setattr(meals.requests, "post", _fake_post)
+    bundle = app_module._users.get("default")
+    monkeypatch.setattr(bundle.agent._settings, "gemini_api_key", "test-gem-key", raising=False)
+    monkeypatch.setattr(bundle.agent._settings, "gemini_model", "gemini-2.5-flash", raising=False)
+
+    r = api_client.post("/api/meals/estimate", json={
+        "user": "default",
+        "images": [
+            {"image_b64": "aGVsbG8=", "media_type": "image/jpeg"},
+            {"image_b64": "d29ybGQ=", "media_type": "image/png"},
+        ],
+        "note": "with coffee",
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["provider"] == "gemini"
+    assert body["estimate"]["description"] == "Skyr bowl with berries and granola"
+    assert body["estimate"]["tags"] == ["dairy", "fruit"]
+    assert captured["headers"]["x-goog-api-key"] == "test-gem-key"
+    assert "gemini-2.5-flash:generateContent" in captured["url"]
+    parts = captured["json"]["contents"][0]["parts"]
+    assert sum(1 for p in parts if "inline_data" in p) == 2
+
+
+def test_agent_tool_get_meal_responses(sample_settings):
+    from garmin_insights.db.memory import MemoryStore
+    from garmin_insights.db.sqlite_repo import SqliteRepo
+    from garmin_insights.tools.query_tools import QueryToolHandler, get_all_tools_anthropic
+
+    db = sample_settings.sqlite_db_path
+    handler = QueryToolHandler(SqliteRepo(sample_settings), MemoryStore(sample_settings), None)
+    assert "get_meal_responses" in [t["name"] for t in get_all_tools_anthropic(handler)]
+    assert "No meals" in handler.get_meal_responses()
+    day0 = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=4)
+    _seed_curve(db, day0, days=3, meal_hours=(12,))
+    _meal(db, (day0 + timedelta(days=2, hours=12)).replace(tzinfo=None), "Pasta")
+    out = json.loads(handler.get_meal_responses())
+    assert out["meals"][0]["response"]["rise_mmol"] == pytest.approx(3.0, abs=0.1)
+    assert "id" not in out["meals"][0]
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: T-2 late_log, P3-2 sluggishness, P3-4 time of day, P3-5 late meals
+# ---------------------------------------------------------------------------
+def _seed_events_curve(db: str, start: datetime, days: int, events: list[dict], step: int = 5):
+    """Flat 5.0 curve with custom per-meal Gaussian peaks (time_to_peak, amp) and dips."""
+    rows = []
+    n = days * 24 * 60 // step
+    for i in range(n):
+        t = start + timedelta(minutes=i * step)
+        v = 5.0
+        for ev in events:
+            m0 = ev["at"]
+            x = (t - m0).total_seconds() / 60
+            peak_at = ev.get("peak_at", 45)
+            amp = ev.get("amp", 2.0)
+            dip = ev.get("dip", 0.0)
+            if -5 <= x <= 120:
+                v += amp * math.exp(-((x - peak_at) ** 2) / (2 * 18 ** 2))
+            if 120 < x <= 210 and dip:
+                v -= dip * math.exp(-((x - 160) ** 2) / (2 * 20 ** 2))
+        rows.append({
+            "time": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "source": "nightscout",
+            "mg_dl": round(v * glucose.MGDL_PER_MMOL, 1),
+            "sensor_id": "A",
+        })
+    glucose.upsert_readings(db, rows)
+
+
+def test_late_log_flag_when_peak_within_10_min(tmp_path):
+    db = str(tmp_path / "late.db")
+    # Meal actually started at 11:20 (peak at 12:05), logged late at 12:00 -> peak at +5 min
+    meal_time = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
+    events = [
+        {"at": meal_time, "peak_at": 5, "amp": 2.5},
+        {"at": datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc), "peak_at": 45, "amp": 2.5},
+    ]
+    _seed_events_curve(db, START, days=4, events=events)
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Late logged pasta")
+    _meal(db, datetime(2026, 11, 3, 12, 0), "On time pasta")
+
+    out = meals.analyse(db, "2026-11-02", "2026-11-03")
+    by_desc = {m["description"]: m["response"] for m in out["meals"]}
+    assert by_desc["Late logged pasta"]["time_to_peak_min"] <= 10
+    assert "late_log" in by_desc["Late logged pasta"]["flags"]
+    assert "late_log" not in by_desc["On time pasta"]["flags"]
+    # late_log is a warning flag only; food still appears in food_summary
+    food_names = {f["description"] for f in out["foods"]}
+    assert "Late logged pasta" in food_names
+
+
+def test_sluggishness_link_correlation_and_ranking(tmp_path, monkeypatch):
+    db = str(tmp_path / "slug.db")
+    # 8 meals across 8 days (days 2..9; day 1 is sensor warm-up):
+    # Big dips precede low energy; small/zero dips precede high energy.
+    plan = [
+        (2, "Pastry", 90, 3.2, 1.8, 1),
+        (3, "Pastry", 85, 3.0, 1.6, 1),
+        (4, "White rice", 80, 2.8, 1.3, 2),
+        (5, "White rice", 75, 2.5, 1.1, 2),
+        (6, "Oats", 50, 1.8, 0.7, 3),
+        (7, "Oats", 45, 1.6, 0.5, 4),
+        (8, "Salmon salad", 20, 0.8, 0.0, 5),
+        (9, "Salmon salad", 15, 0.7, 0.0, 5),
+    ]
+    events = [
+        {"at": datetime(2026, 11, d, 12, 0, tzinfo=timezone.utc), "amp": amp, "dip": dip}
+        for d, _, _, amp, dip, _ in plan
+    ]
+    _seed_events_curve(db, START, days=11, events=events)
+
+    for d, desc, carbs, _, _, energy in plan:
+        _meal(db, datetime(2026, 11, d, 12, 0), desc, carbs_g=carbs)
+        # Check-in 150 min after meal (inside [90, 240])
+        checkins.save_checkin(
+            db,
+            {
+                "checked_at": f"2026-11-{d:02d}T14:30",
+                "energy": energy,
+                "focus": energy,
+                "hunger": 6 - energy,
+            },
+        )
+        # A second check-in later at +220 min should NOT override the nearer +150 min one
+        checkins.save_checkin(
+            db, {"checked_at": f"2026-11-{d:02d}T15:40", "energy": 3}
+        )
+
+    out = meals.analyse(db, "2026-11-02", "2026-11-09")
+    assert all("post_meal_checkin" in m for m in out["meals"])
+    assert out["meals"][0]["post_meal_checkin"]["minutes_after"] == 150
+    assert out["meals"][0]["post_meal_checkin"]["energy"] == 1
+    assert out["meals"][0]["post_meal_checkin"]["focus"] == 1
+
+    slug = out["sluggishness"]
+    assert slug["available"] is True
+    assert slug["paired_meals"] == 8
+    corrs = {c["metric"]: c for c in slug["correlations"]}
+    assert corrs["dip_mmol"]["n"] == 8
+    assert corrs["dip_mmol"]["r"] < -0.9
+    assert corrs["dip_mmol"]["p"] is not None and corrs["dip_mmol"]["p"] < 0.01
+    assert corrs["dip_mmol"]["significant"] is True
+    assert corrs["carbs_g"]["r"] < -0.9 and corrs["carbs_g"]["significant"] is True
+
+    # Ranked ascending by median_energy (most sluggish first)
+    ranked = [f["description"] for f in slug["foods_by_energy"]]
+    assert ranked == ["Pastry", "White rice", "Oats", "Salmon salad"]
+    assert slug["foods_by_energy"][0]["median_energy"] == 1.0
+    assert slug["foods_by_energy"][0]["median_dip_mmol"] >= 1.5
+    assert slug["foods_by_energy"][-1]["median_energy"] == 5.0
+
+    # Verify graceful pure-NumPy fallback when scipy is unavailable
+    monkeypatch.setattr(meals, "_scipy_stats", None)
+    fallback = meals.sluggishness_analysis(out["meals"])
+    fb_corrs = {c["metric"]: c for c in fallback["correlations"]}
+    assert fb_corrs["dip_mmol"]["r"] < -0.9
+    assert fb_corrs["dip_mmol"]["p"] is None
+    assert fb_corrs["dip_mmol"]["significant"] is False
+
+
+def test_time_of_day_same_food_and_overall_summary(tmp_path):
+    db = str(tmp_path / "tod.db")
+    # Same food "Porridge" at breakfast (08:00, rise ~1.5) and dinner (19:00, rise ~3.5)
+    # plus a lunch-only food "Soup" (13:00, rise ~2.0).
+    events = [
+        {"at": datetime(2026, 11, 2, 8, 0, tzinfo=timezone.utc), "amp": 1.5, "dip": 0.0},
+        {"at": datetime(2026, 11, 3, 8, 0, tzinfo=timezone.utc), "amp": 1.7, "dip": 0.0},
+        {"at": datetime(2026, 11, 2, 13, 0, tzinfo=timezone.utc), "amp": 2.0, "dip": 0.4},
+        {"at": datetime(2026, 11, 3, 13, 0, tzinfo=timezone.utc), "amp": 2.2, "dip": 0.5},
+        {"at": datetime(2026, 11, 2, 19, 0, tzinfo=timezone.utc), "amp": 3.5, "dip": 0.8},
+        {"at": datetime(2026, 11, 3, 19, 0, tzinfo=timezone.utc), "amp": 3.7, "dip": 1.0},
+    ]
+    _seed_events_curve(db, START, days=5, events=events)
+
+    for d in (2, 3):
+        _meal(db, datetime(2026, 11, d, 8, 0), "Porridge")
+        _meal(db, datetime(2026, 11, d, 13, 0), "Soup")
+        _meal(db, datetime(2026, 11, d, 19, 0), "Porridge")
+
+    out = meals.analyse(db, "2026-11-02", "2026-11-03")
+    foods = {f["description"]: f for f in out["foods"]}
+    porridge = foods["Porridge"]
+    assert "by_time_of_day" in porridge
+    assert porridge["by_time_of_day"]["breakfast"]["servings"] == 2
+    assert porridge["by_time_of_day"]["dinner"]["servings"] == 2
+    assert porridge["by_time_of_day"]["breakfast"]["median_rise_mmol"] == pytest.approx(1.6, abs=0.2)
+    assert porridge["by_time_of_day"]["dinner"]["median_rise_mmol"] == pytest.approx(3.6, abs=0.2)
+    assert porridge["time_of_day_delta"]["earlier"] == "breakfast"
+    assert porridge["time_of_day_delta"]["later"] == "dinner"
+    assert porridge["time_of_day_delta"]["rise_diff_mmol"] == pytest.approx(2.0, abs=0.2)
+
+    # Single-bucket food has no time_of_day comparison attached
+    assert "by_time_of_day" not in foods["Soup"]
+    assert "time_of_day_delta" not in foods["Soup"]
+
+    tod = out["time_of_day"]
+    assert tod["breakfast"]["servings"] == 2
+    assert tod["lunch"]["servings"] == 2
+    assert tod["dinner"]["servings"] == 2
+    assert tod["evening_vs_morning_rise_mmol"] == pytest.approx(2.0, abs=0.2)
+
+
+def test_late_meal_sleep_analysis(tmp_path):
+    db = str(tmp_path / "late_sleep.db")
+    # Empty DB returns available=False gracefully
+    empty = meals.late_meal_sleep_analysis(db, "2026-11-01", "2026-11-10")
+    assert empty["available"] is False and empty["pairs_count"] == 0
+
+    # 10 days (Nov 1..10): 5 early dinners (<19:30), 5 late dinners (>=19:30)
+    # Later dinner -> smaller HR dip, later HR nadir, lower HRV, less deep sleep, higher overnight glucose
+    dinner_hours = [17.5, 18.0, 18.25, 18.5, 19.0, 20.0, 20.5, 21.0, 21.5, 22.0]
+    for idx, lh in enumerate(dinner_hours):
+        day = datetime(2026, 11, 1) + timedelta(days=idx)
+        h = int(lh)
+        m = int(round((lh - h) * 60))
+        _meal(db, day.replace(hour=8, minute=0), "Breakfast")
+        _meal(db, day.replace(hour=h, minute=m), "Dinner")
+
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE daily_summaries (
+            date TEXT PRIMARY KEY, metric_json TEXT NOT NULL, lifestyle_json TEXT
+        );
+        CREATE TABLE sleep_summary (
+            date TEXT PRIMARY KEY, sleep_start TEXT
+        );
+        CREATE TABLE overnight_cache (
+            night_of TEXT PRIMARY KEY, samples INTEGER NOT NULL, metrics_json TEXT NOT NULL
+        );
+        """
+    )
+    for idx, lh in enumerate(dinner_hours):
+        day = datetime(2026, 11, 1) + timedelta(days=idx)
+        next_day = day + timedelta(days=1)
+        d_str = day.strftime("%Y-%m-%d")
+        nd_str = next_day.strftime("%Y-%m-%d")
+
+        # Sleep onset at 23:00 on day D (except last day 00:30 on D+1 to test midnight crossing)
+        if idx == 9:
+            sleep_start = f"{nd_str}T00:30:00"
+        else:
+            sleep_start = f"{d_str}T23:00:00"
+
+        shift = lh - 17.5  # 0.0 .. 4.5
+        metric_json = json.dumps({
+            "sleepScore": round(88 - 3.5 * shift, 1),
+            "deepSleepSeconds": int((95 - 8 * shift) * 60),
+            "avgOvernightHrv": round(65 - 4.0 * shift, 1),
+            "glucose_overnight_mmol": round(4.8 + 0.25 * shift, 2),
+        })
+        ov_json = json.dumps({
+            "hr_dip_pct": round(16.0 - 1.8 * shift, 2),
+            "hr_nadir_pct_of_night": round(35.0 + 7.5 * shift, 2),
+            "waso_minutes": round(12.0 + 3.0 * shift, 1),
+        })
+        conn.execute("INSERT INTO daily_summaries VALUES (?, ?, NULL)", (nd_str, metric_json))
+        conn.execute("INSERT INTO sleep_summary VALUES (?, ?)", (nd_str, sleep_start))
+        conn.execute("INSERT INTO overnight_cache VALUES (?, 400, ?)", (nd_str, ov_json))
+    conn.commit()
+    conn.close()
+
+    res = meals.late_meal_sleep_analysis(db, "2026-11-01", "2026-11-10")
+    assert res["available"] is True
+    assert res["pairs_count"] == 10
+    # First day: dinner 17:30, sleep 23:00 -> 5.5 h gap
+    assert res["pairs"][0]["date"] == "2026-11-01"
+    assert res["pairs"][0]["night_of"] == "2026-11-02"
+    assert res["pairs"][0]["meal_to_sleep_hours"] == 5.5
+    # Last day: dinner 22:00 on Nov 10, sleep 00:30 on Nov 11 -> 2.5 h gap
+    assert res["pairs"][-1]["meal_to_sleep_hours"] == 2.5
+
+    corrs = {c["metric"]: c for c in res["correlations"]}
+    assert corrs["hr_dip_pct"]["r"] < -0.9 and corrs["hr_dip_pct"]["significant"] is True
+    assert corrs["hr_nadir_pct_of_night"]["r"] > 0.9 and corrs["hr_nadir_pct_of_night"]["significant"] is True
+    assert corrs["avgOvernightHrv"]["r"] < -0.9 and corrs["avgOvernightHrv"]["significant"] is True
+    assert corrs["deepSleepMinutes"]["r"] < -0.9 and corrs["deepSleepMinutes"]["significant"] is True
+    assert corrs["glucose_overnight_mmol"]["r"] > 0.9 and corrs["glucose_overnight_mmol"]["significant"] is True
+
+    split = res["early_vs_late"]
+    assert split["early_n"] == 5 and split["late_n"] == 5
+    assert split["early"]["hr_dip_pct"] > split["late"]["hr_dip_pct"]
+    assert split["early"]["hr_nadir_pct_of_night"] < split["late"]["hr_nadir_pct_of_night"]
+    assert split["early"]["avgOvernightHrv"] > split["late"]["avgOvernightHrv"]
+    assert split["early"]["deepSleepMinutes"] > split["late"]["deepSleepMinutes"]
+    assert split["early"]["glucose_overnight_mmol"] < split["late"]["glucose_overnight_mmol"]
+
