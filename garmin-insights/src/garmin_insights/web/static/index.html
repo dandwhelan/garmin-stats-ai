@@ -18,9 +18,14 @@
       var dark = pref === 'dark' || (pref === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.dataset.theme = dark ? 'dark' : 'light';
       document.documentElement.dataset.themePref = pref;
+      // UI language before first paint: saved choice, else the browser's.
+      var lang = null;
+      try { lang = localStorage.getItem('garmin-lang'); } catch (e) {}
+      if (!lang) lang = /^zh/i.test(navigator.language || '') ? 'zh-CN' : 'en';
+      document.documentElement.lang = lang === 'zh-CN' ? 'zh-CN' : 'en';
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261129j" />
+  <link rel="stylesheet" href="/static/style.css?v=20261129k" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -46,6 +51,7 @@
       <div class="header-right">
         <label for="user-select" class="user-label">User</label>
         <select id="user-select" class="user-select" title="Active user"></select>
+        <button id="lang-btn" class="theme-btn lang-btn" type="button" title="Language" aria-label="Language">中</button>
         <button id="theme-btn" class="theme-btn" type="button" title="Theme" aria-label="Theme"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg></button>
         <span id="status-dot" class="status-dot" title="Checking..."></span>
       </div>
@@ -1217,6 +1223,7 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=20261129j"></script>
+  <script src="/static/i18n.js?v=20261129k"></script>
+  <script src="/static/app.js?v=20261129k"></script>
 </body>
 </html>

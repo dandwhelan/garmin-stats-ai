@@ -21,6 +21,12 @@ A privacy-first health analytics platform: fetches data from Garmin Connect, sto
 > **⚠️ Self-hosted, no built-in authentication.** This server holds extremely
 > sensitive health data. See [Security](#security) before exposing it to anything.
 
+**Highlights:** Garmin metrics + **continuous glucose monitoring (FreeStyle Libre)** with
+meal-response analysis, n-of-1 **health experiments**, a Bluetooth **smart-scale** weigh-in,
+energy/focus check-ins, a one-tap **supplements** log, and a full **简体中文 (Simplified
+Chinese)** interface. See [Glucose monitoring & meal experiments](#glucose-monitoring--meal-experiments),
+[Journal](#journal), [Languages](#languages--english--简体中文) and [What's new](#whats-new-november-2026).
+
 <img width="945" height="700" alt="image" src="https://github.com/user-attachments/assets/f5d01215-fad7-4803-8857-1e6c9f586e58" />
 
 ## Project Structure
@@ -189,7 +195,8 @@ Open **http://localhost:8080** in your browser.
 The web interface has three views:
 
 - **Dashboard** — metric cards (sleep score, RHR, HRV, body battery, steps, stress) plus ~25 charts grouped into Recovery & Activity and Lifestyle & Health Insights sections (see below). Toolbar with 7 / 14 / 30 / 90-day presets and custom date range; ⚙ Customize panel for per-chart show/hide (persists in localStorage). Every metric card and chart header has an info-icon tooltip with thresholds and research citations.
-- **Chat** — conversational AI with full access to your health data
+- **Journal** — four mobile-first sub-tabs: **Daily Note** (free-text note + one-tap supplements), **Glucose Experiment** (meal log + energy/focus check-ins), **Glucose** (live CGM status with a 24-hour chart, 14-day sensor planner, LibreView import) and **Weigh-in** (Bluetooth scale scan → Garmin Connect). See [Journal](#journal).
+- **Chat** — conversational AI with full access to your health data (the ✦ button on every page)
 - **Entities** — custom chart builder: pick any numeric metric(s) from your daily summary cache, choose 7 / 14 / 30 / 60 / 90 day range and line or bar chart type, and click Build
 
 ### Dashboard chart catalogue
@@ -243,6 +250,140 @@ Two always-on servers on the Pi, one per user — each only ever reads that user
 Each server carries the in-app agent's full guidance (medical knowledge base, evidence-tier wording rules, identity) as its MCP instructions, names its user, and adds `get_current_context` (today's date, cycle phase, environmental confounders, deterministic findings) and `get_evidence(rule)` (citations for knowledge-base rules). The scan prompts (`morning` … `weekly`) are built live with today's findings. Read-only unless `--allow-writes`.
 
 Client setup, operations and troubleshooting: **[docs/mcp.md](docs/mcp.md)**.
+
+## Glucose monitoring & meal experiments
+
+Pair a **FreeStyle Libre** continuous glucose monitor (CGM) with your Garmin data to see how
+food, sleep, activity and timing move *your* blood sugar — not a population average. Everything
+is framed as a **personal trend for people without diabetes**, never a diagnosis.
+
+### Getting readings in
+
+| Route | How | Notes |
+|---|---|---|
+| **Live (recommended)** | Juggluco or xDrip+ on the phone serves a Nightscout-style feed; set `NIGHTSCOUT_URL` (and optionally `NIGHTSCOUT_TOKEN` / `NIGHTSCOUT_API_SECRET`) in the user env | Pulled every fetch cycle (~5 min), resuming from the newest stored reading; the sensor serial is captured so sensor changes are detected. A phone away from home just fails quietly and backfills later. |
+| **LibreView CSV** | Journal → Glucose → *Import Glucose*: upload LibreView's "Download glucose data" export | UK day-first and US month-first dates, mmol/L or mg/dL headers; re-importing an overlapping file is safe. |
+
+Values are stored once (mg/dL, UTC) and shown in `GLUCOSE_UNITS` (`mmol`, the default, or `mgdl`).
+When both sources cover the same minute, the denser live feed wins.
+
+### Quality filtering — before any number is reported
+
+CGMs have two well-known artefacts that look like physiology. Both are flagged and **excluded
+from every metric** (they're drawn grey on charts so you can still see them):
+
+- **Sensor warm-up** — the first 24 h of each sensor reads least accurately (Abbott's own
+  accuracy data is worst on day 1). Sensor changes are detected from the serial number, a
+  ≥24 h gap, or a ≥55 min gap after ~13 days. During warm-up the Glucose tab and the AI both say
+  *"sensor warming up"* rather than showing misleading numbers.
+- **Compression lows** — lying on the sensor arm squeezes interstitial fluid and causes a fast,
+  deep overnight dip (22:00–08:00, ≥1.5 mmol/L below the previous hour, falling ≥0.04 mmol/L/min)
+  that recovers within 2 h.
+
+A day only gets metrics once it has **≥50 % sensor coverage**, measured from the time each reading
+actually covers, so 15-minute LibreView history and 1-minute live data are judged fairly.
+
+### Daily metrics (in the dashboard, the AI's daily summaries and the Entities picker)
+
+| Metric | What it means |
+|---|---|
+| Mean glucose, SD, **CV %** | Average level and variability. CV above ~25 % on a non-diabetic CGM is flagged as unusually variable. |
+| **Time in tight range (TITR) 3.9–7.8 mmol/L** (70–140 mg/dL) | The non-diabetic band from the international CGM consensus (Battelino 2023) and normative CGM data (Shah 2019). Healthy adults typically spend >90 % of the day here. |
+| % above / below range, min / max | Where time outside the band went. |
+| Overnight mean (00–06) and fasting proxy (04–06) | Baseline glucose without food. |
+| Coverage | How much of the day the sensor covered. |
+
+### Meal responses
+
+Log meals in **Journal → Glucose Experiment** — type them, snap **1–5 photos** (Gemini or Claude
+estimates items, portions and macros for you to correct before saving), look up a **barcode**
+(Open Food Facts), or re-log a staple in one tap. For every meal the app computes:
+
+- **Baseline** (median of the 30 min before eating), **rise** and **time to peak** (0–120 min)
+- **iAUC** — incremental area under the curve above baseline (mmol/L·h)
+- **Post-meal dip** — how far glucose falls *below* baseline 2–4 h later. The PREDICT 2 study
+  (Wyatt 2021, *Nature Metabolism*) linked big dips to hunger and eating more later in the day.
+- **Steps in the hour after** — from Garmin's step data, so a post-meal walk counts without
+  recording an activity (≥1,000 steps ≈ a 10-minute walk; Buffey 2022 meta-analysis: even short
+  light walks after eating blunt the rise).
+
+Responses are kept out of food rankings when they can't be trusted: another meal within 2 h
+(**overlap**), a recorded workout during the rise (**exercise**), or a meal logged after the rise
+had started (**late log**). A snack 2–4 h later voids just that meal's dip. Foods are grouped by
+name regardless of case, punctuation or word order ("Skyr, kefir & granola" = "skyr with kefir
+and granola") and marked **reliable** after 3 clean servings. You also get breakfast-vs-dinner
+comparisons, a list of **unexplained rises** (≥2 mmol/L in an hour with no meal or workout
+nearby), and — once you log energy check-ins — whether post-meal dips line up with feeling
+sluggish (Spearman correlation with Benjamini–Hochberg false-discovery control).
+
+### Health experiments (n-of-1)
+
+- **"What to test next"** ranks experiment ideas from your own data — e.g. an earlier dinner, a
+  post-meal walk, or swapping your highest-response food — by effect size × confidence × ease ×
+  sensor days left. One tap starts it; the experiment engine then compares on-days vs off-days
+  (Welch t-test + Cohen's d) and reports your own result with honest n-of-1 caveats.
+- **14-day sensor planner** — day 1 warm-up, a repeat "standard breakfast" on days 2, 7 and 12
+  to check sensor drift and day-to-day variability, baseline staples on days 2–7, then one clean
+  experiment on days 8–14.
+- **Late meals vs sleep** — dinner-to-bed gap against next-night overnight heart rate, HRV, deep
+  sleep and overnight glucose.
+- **Personal response model** — after 30 clean meals, a ridge model predicts your rise from
+  carbs, sugar, fibre, protein, fat, time of day, last night's sleep and walking. It reports its
+  error *next to the error of just guessing your usual rise*, so you know when its predictions
+  actually add information.
+- **Peak Time of Day** — an hourly 0–100 index blending check-in energy, glucose stability,
+  Garmin stress (post-workout spikes excluded) and Body Battery, with 95 % confidence intervals
+  and your best 2-hour window and slump window.
+- **Cycle-phase glucose context** for users who track their cycle.
+
+The AI agent can use all of this (`get_glucose_data`, `get_meal_responses`, `get_checkins`,
+`get_peak_time_of_day`, `get_meal_suggestions`, `log_meal`), and its knowledge base carries six
+evidence-graded glucose rules — see [Studies referenced](#studies-referenced).
+
+> CGMs read roughly ±10 % against a blood test, worse at the low end. Use this for personal
+> trends and experiments; anything that worries you is a conversation for a clinician.
+
+## Journal
+
+| Sub-tab | What it does |
+|---|---|
+| 📝 **Daily Note** | Free-text note per day (the AI treats it as first-hand context) with a month calendar. Below it, a compact **Supplements** card: ☀️ **Morning** and 🌙 **Night** buttons log your usual set in one tap (editable, remembered per device), single chips log one item, ✕ undoes. Each supplement becomes a daily behaviour the agent and experiment engine can test — e.g. *"do magnesium nights change my deep sleep?"*. (Creatine is worth logging for the scale too: it holds water in muscle, which bio-impedance reads as a body-composition change.) |
+| 🧪 **Glucose Experiment** | Meal log (photo / barcode / quick re-log) and a 1–5 **energy, focus, hunger and mood check-in**, with a nudge 2–3.5 h after a meal to capture the post-meal energy link. |
+| 🩸 **Glucose** | Live CGM status with a **last-24-hours chart** (meal markers, target band), the 14-day sensor planner and LibreView CSV import. |
+| ⚖️ **Weigh-in** | **Scan scale** reads a Fitdays/Lefu 8-electrode scale over Web Bluetooth; the server decodes it and runs Fitdays' own body-composition model (with an open formula fallback), saves the per-limb breakdown locally, and **Upload to Garmin** sends weight, body fat, water, muscle, bone, visceral fat, metabolic age and BMR to your Garmin Connect account. The Body Composition chart shows a body-fat **trend line** (median of the last 3 scans) because single bio-impedance readings swing with hydration; scans after 11:00 remind you that morning readings are the comparable ones. |
+
+## Languages — English / 简体中文
+
+The whole dashboard is available in **Simplified Chinese**. Use the **中 / EN** button in the
+header (next to the theme button); the choice is remembered, and first-time visitors whose browser
+is set to Chinese get Chinese automatically. Navigation, cards, chart titles, legends and axes,
+the Journal (meals, check-ins, glucose, weigh-in, supplements), the chat drawer, statuses, dates
+and the dashboard summary sentence are all translated. Your own words (notes, meal names) and the
+AI's replies are left as written — ask the agent in Chinese and it answers in Chinese. The detailed
+research tooltips keep their original English wording and citations. Translations are
+machine-assisted; native-speaker corrections are welcome (`garmin-insights/src/garmin_insights/web/static/i18n.js`).
+
+## What's new (November 2026)
+
+**Features**
+- FreeStyle Libre CGM ingestion (live Juggluco/xDrip+ feed or LibreView CSV) with sensor-quality filtering
+- Meal log with photo (Gemini/Claude), barcode and one-tap re-log; per-meal rise, iAUC, dip, steps-after
+- Energy/focus/hunger/mood check-ins with post-meal nudges; Peak Time of Day
+- "What to test next" experiments, 14-day sensor planner, late-meal vs sleep analysis, personal response model
+- Journal split into four mobile-first sub-tabs; default 24-hour glucose chart
+- One-tap Morning/Night supplements log feeding the behaviour and experiment engines
+- Simplified Chinese interface
+- Body-fat trend line and morning-scan guidance on the scale
+
+**Fixes from the glucose / meal logic review**
+- LibreView CSV days no longer lose their metrics when live 1-minute data shares the date range (coverage is time-weighted per reading); meals in CSV-only periods now get responses
+- Late-logged meals (rise understated) are excluded from food rankings, correlations and the model
+- A snack 2–4 h after a meal no longer distorts that meal's post-meal dip
+- Low time-in-range is reported as a variability finding, not blamed on sleep
+- Glucose alerts use complete days only (a part-day today skewed them)
+- The daily carb total is only reported when every meal that day has carbs entered
+- Peak Time of Day no longer reads the post-workout stress spike as an energy slump
+- Mobile: removed empty gaps in the meal and check-in forms; the chat drawer no longer hides under the header and its message box gets a full-width row
 
 ## Multi-user mode — how it works at runtime
 
@@ -349,6 +490,12 @@ The agent has **48 evidence-tier-graded insight rules** in `garmin-insights/src/
 | **Visceral fat and HRV** | Felber Dietrich et al., 2006, *Europace* |
 | **Hydration and resting heart rate** | Watso & Farquhar, 2019, *Nutrients* |
 | **Overnight SpO2 — clinician-screening signal only, NOT a diagnostic sleep study** | Kapur et al., 2017, *Journal of Clinical Sleep Medicine* (AASM Clinical Practice Guideline for Adult OSA Diagnostic Testing) |
+| **Post-meal glucose dips and later hunger / energy intake (PREDICT 2)** | Wyatt et al., 2021, *Nature Metabolism* |
+| **Large person-to-person differences in glucose response to the same food** | Berry et al., 2020, *Nature Medicine* (PREDICT 1); Zeevi et al., 2015, *Cell* |
+| **Short or poor sleep and next-day glucose response** | Tsereteli et al., 2022, *Diabetologia* |
+| **Post-meal walking blunts the glucose rise** | Buffey et al., 2022, *Sports Medicine* (meta-analysis) |
+| **Late eating, glucose tolerance and sleep** | Gu et al., 2020, *J Clin Endocrinol Metab*; Kinsey & Ormsbee, 2015, *Nutrients* |
+| **CGM targets and accuracy; non-diabetic reference ranges** | Battelino et al., 2023, *Lancet Diabetes & Endocrinology*; Shah et al., 2019, *JCEM* |
 | **Period-day RHR/HRV shift (luteal phase physiology — use as confounder, not single cause)** | Shilaih et al., 2017, *Scientific Reports* (wrist wearable); Alzueta / de Zambotti / Baker, 2022 (Oura: luteal HR↑, skin temp↑, RMSSD↓); de Jager et al., 2026, *Sports Medicine* (living systematic review — wearable HRV across reproductive life stages); Schmalenberger et al., 2020, *J Clin Med*; Brar et al., 2015, *J Clin Diagn Res* |
 | **Temperature / HR / HRV across the menstrual cycle (Oura)** *(dashboard tooltip)* | Maijala et al., 2022, *International Journal of Women's Health* |
 | **ML classification of cycle phase from sleeping HR** | Masuda et al., 2025 |
