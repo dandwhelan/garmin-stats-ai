@@ -137,6 +137,32 @@
     'Log a single supplement': '记录单个补剂', 'Tap Edit to add': '点击编辑添加',
     'Sets saved': '组合已保存', 'Removed': '已移除', 'Could not remove': '无法移除',
     'Could not load supplements': '无法加载补剂记录',
+    // Plant names (Food → Plants this week)
+    'Tomato': '番茄', 'Sweet potato': '红薯', 'Garlic': '大蒜', 'Black pepper': '黑胡椒', 'Chilli': '辣椒（香料）', 'Fennel seed': '茴香籽',
+    'Mustard seed': '芥菜籽', 'Pumpkin seed': '南瓜子', 'Sunflower seed': '葵花籽', 'Spring onion': '葱', 'Butternut squash': '奶油南瓜', 'Green beans': '四季豆',
+    'Mangetout': '荷兰豆', 'Sweetcorn': '甜玉米', 'Popcorn': '爆米花', 'Red cabbage': '紫甘蓝', 'Brussels sprouts': '抱子甘蓝', 'Peanut': '花生',
+    'Coconut': '椰子', 'Passion fruit': '百香果', 'Chickpeas': '鹰嘴豆', 'Lentils': '扁豆', 'Kidney beans': '芸豆', 'Black beans': '黑豆',
+    'Haricot beans': '白芸豆', 'Butter beans': '利马豆', 'Cannellini beans': '白腰豆', 'Pinto beans': '斑豆', 'Borlotti beans': '博罗特豆', 'Broad beans': '蚕豆',
+    'Soya': '大豆', 'Split peas': '干豌豆瓣', 'Mixed beans': '杂豆', 'Oats': '燕麦', 'Brown rice': '糙米', 'Wild rice': '野米',
+    'Quinoa': '藜麦', 'Buckwheat': '荞麦', 'Barley': '大麦', 'Rye': '黑麦', 'Spelt': '斯佩尔特小麦', 'Bulgur': '布格麦',
+    'Millet': '小米', 'Wholewheat': '全麦', 'Almond': '杏仁', 'Walnut': '核桃', 'Cashew': '腰果', 'Pistachio': '开心果',
+    'Hazelnut': '榛子', 'Pecan': '碧根果', 'Brazil nut': '巴西坚果', 'Macadamia': '夏威夷果', 'Pine nuts': '松子', 'Chia': '奇亚籽',
+    'Flaxseed': '亚麻籽', 'Sesame': '芝麻', 'Hemp seed': '火麻籽', 'Mixed nuts': '混合坚果', 'Apple': '苹果', 'Pear': '梨',
+    'Banana': '香蕉', 'Orange': '橙子', 'Easy peeler': '柑橘', 'Lemon': '柠檬', 'Lime': '青柠', 'Grapefruit': '西柚',
+    'Grapes': '葡萄', 'Strawberry': '草莓', 'Raspberry': '树莓', 'Blueberry': '蓝莓', 'Blackberry': '黑莓', 'Cranberry': '蔓越莓',
+    'Cherry': '樱桃', 'Plum': '李子', 'Peach': '桃子', 'Apricot': '杏', 'Mango': '芒果', 'Pineapple': '菠萝',
+    'Kiwi': '猕猴桃', 'Melon': '甜瓜', 'Pomegranate': '石榴', 'Fig': '无花果', 'Dates': '椰枣', 'Avocado': '牛油果',
+    'Olive': '橄榄', 'Rhubarb': '大黄', 'Papaya': '木瓜', 'Lychee': '荔枝', 'Mixed berries': '混合浆果', 'Potato': '土豆',
+    'Carrot': '胡萝卜', 'Onion': '洋葱', 'Leek': '韭葱', 'Broccoli': '西兰花', 'Cauliflower': '花椰菜', 'Cabbage': '卷心菜',
+    'Kale': '羽衣甘蓝', 'Spinach': '菠菜', 'Lettuce': '生菜', 'Rocket': '芝麻菜', 'Watercress': '西洋菜', 'Salad leaves': '沙拉叶',
+    'Cucumber': '黄瓜', 'Courgette': '西葫芦', 'Aubergine': '茄子', 'Pepper': '甜椒', 'Mushroom': '蘑菇', 'Peas': '豌豆',
+    'Asparagus': '芦笋', 'Celery': '芹菜', 'Beetroot': '甜菜根', 'Parsnip': '欧防风', 'Swede': '芜菁甘蓝', 'Radish': '萝卜',
+    'Pumpkin': '南瓜', 'Artichoke': '洋蓟', 'Fennel': '茴香', 'Pak choi': '小白菜', 'Okra': '秋葵', 'Seaweed': '海藻',
+    'Bean sprouts': '豆芽', 'Basil': '罗勒', 'Oregano': '牛至', 'Thyme': '百里香', 'Rosemary': '迷迭香', 'Parsley': '欧芹',
+    'Coriander': '香菜', 'Mint': '薄荷', 'Dill': '莳萝', 'Chives': '细香葱', 'Sage': '鼠尾草', 'Bay': '月桂叶',
+    'Cumin': '孜然', 'Turmeric': '姜黄', 'Paprika': '红椒粉', 'Cinnamon': '肉桂', 'Ginger': '姜', 'Nutmeg': '肉豆蔻',
+    'Cardamom': '豆蔻', 'Cloves': '丁香', 'Star anise': '八角', 'Saffron': '藏红花', 'Vanilla': '香草', 'Curry spices': '咖喱香料',
+    'Mixed herbs': '混合香草',
     // Food sub-tab
     '🥗 Food': '🥗 饮食', 'Food': '饮食', 'Plants this week': '本周植物种类',
     'Protein': '蛋白质', 'Fibre': '膳食纤维', 'Carbs': '碳水', 'Fat': '脂肪', 'Sugars': '糖',
@@ -228,6 +254,8 @@
     [/^Synced (\d+)([mhd]) ago$/, (_, n, u) => `${n}${UNIT[u]}前已同步`],
     [/^Good (morning|afternoon|evening)(?:, (.+))?\.$/,
       (_, part, name) => `${{ morning: '早上好', afternoon: '下午好', evening: '晚上好' }[part]}${name ? `，${name}` : ''}。`],
+    [/^\d[\d.,]* (?:kcal|g (?:protein|fibre|carbs))(?: · \d[\d.,]* (?:kcal|g (?:protein|fibre|carbs)))*$/,
+      m => m.replace(/g protein/g, 'g 蛋白质').replace(/g fibre/g, 'g 纤维').replace(/g carbs/g, 'g 碳水')],
     [/^([\d.,]+(?: g)?) to go$/, (_, v) => `还差 ${v}`],
     [/^([\d.,]+(?: g)?) left$/, (_, v) => `剩余 ${v}`],
     [/^([\d.,]+(?: g)?) over$/, (_, v) => `超出 ${v}`],
@@ -283,7 +311,7 @@
   // Never touch the user's or the AI's own words, or the research tooltips.
   const SKIP = 'script, style, textarea, input, code, pre, #chat-messages, .info-tooltip, ' +
     '.journal-list, .journal-item-text, .meal-name, .meal-list .meal-item > span:not(.resp-chip), ' +
-    '#journal-text, #user-select, .user-badge';
+    '#journal-text, #user-select, .user-badge, .food-meal-desc';
   const ATTRS = ['placeholder', 'title', 'aria-label'];
 
   function translateNode(root) {
