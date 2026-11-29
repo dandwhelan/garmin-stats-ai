@@ -278,6 +278,8 @@ def test_scan_glucose_detects_all_five_patterns(tmp_path):
     assert by_kind["high_response_food"]["food"] == "White Rice"
     assert by_kind["high_response_food"]["servings"] == 3
     assert by_kind["post_meal_dip_pattern"]["rule_name"] == "post_meal_glucose_dip"
+    # Low TIR is a variability finding, not a sleep one.
+    assert by_kind["low_tir"]["rule_name"] == "personal_glycaemic_variability"
     assert by_kind["post_meal_dip_pattern"]["count"] >= 2
 
     # run_full_scan integrates glucose and stays JSON-serialisable
@@ -348,3 +350,18 @@ def test_portable_prompt_includes_meals_and_glucose_rules_when_present(sample_db
             assert prompt.index("## Workouts") < prompt.index("## Meals & glucose responses")
     finally:
         agent.close()
+
+
+def test_scan_glucose_ignores_partial_today(tmp_path):
+    """A volatile part-day today must not raise CV / TIR findings."""
+    db = str(tmp_path / "today.db")
+    now = datetime.now(timezone.utc)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = today - timedelta(days=8)
+    vals = [5.3] * (96 * 8)  # 8 calm complete days
+    # Today: calm night, then swinging 4.0 <-> 10.0 from 08:00 (daytime, so the
+    # swings are not filtered as compression lows); 14 h passes coverage.
+    vals += [5.3] * 32 + [4.0 if i % 2 else 10.0 for i in range(24)]
+    glucose.upsert_readings(db, _cgm_rows(start, vals))
+    kinds = {f["kind"] for f in _make_scanner(db).scan_glucose()}
+    assert "high_cv" not in kinds and "low_tir" not in kinds

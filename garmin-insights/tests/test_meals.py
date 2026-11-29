@@ -95,6 +95,15 @@ def test_daily_meal_metrics(tmp_path):
     assert d == {"meals_logged": 2, "meal_carbs_g": 120.0, "first_meal_hour": 8.0, "last_meal_hour": 20.5}
 
 
+def test_daily_carbs_omitted_when_a_meal_has_no_carbs(tmp_path):
+    db = str(tmp_path / "m.db")
+    _meal(db, datetime(2026, 11, 3, 8, 0), carbs_g=40)
+    _meal(db, datetime(2026, 11, 3, 13, 0), "Sandwich")  # no carbs entered
+    d = meals.daily_meal_metrics(db, "2026-11-03", "2026-11-03")["2026-11-03"]
+    assert "meal_carbs_g" not in d
+    assert d["meals_logged"] == 2 and d["meals_missing_carbs"] == 1
+
+
 # ---------------------------------------------------------------------------
 # Response maths
 # ---------------------------------------------------------------------------
@@ -412,9 +421,60 @@ def test_late_log_flag_when_peak_within_10_min(tmp_path):
     assert by_desc["Late logged pasta"]["time_to_peak_min"] <= 10
     assert "late_log" in by_desc["Late logged pasta"]["flags"]
     assert "late_log" not in by_desc["On time pasta"]["flags"]
-    # late_log is a warning flag only; food still appears in food_summary
+    # late_log understates the rise, so it is kept out of the food ranking
     food_names = {f["description"] for f in out["foods"]}
-    assert "Late logged pasta" in food_names
+    assert "Late logged pasta" not in food_names
+    assert "On time pasta" in food_names
+
+
+def test_late_logged_servings_do_not_count_towards_reliable(tmp_path):
+    db = str(tmp_path / "late_reliable.db")
+    days = [datetime(2026, 11, d, 12, 0, tzinfo=timezone.utc) for d in (2, 3, 4)]
+    # Two on-time servings, one logged after the rise had started.
+    events = [{"at": days[0], "peak_at": 45, "amp": 2.5},
+              {"at": days[1], "peak_at": 45, "amp": 2.5},
+              {"at": days[2], "peak_at": 5, "amp": 2.5}]
+    _seed_events_curve(db, START, days=5, events=events)
+    for d in days:
+        _meal(db, d.replace(tzinfo=None), "Pasta")
+    food = next(f for f in meals.analyse(db, "2026-11-02", "2026-11-04")["foods"]
+                if f["description"] == "Pasta")
+    assert food["servings"] == 2 and food["reliable"] is False
+
+
+def test_snack_in_dip_window_drops_the_dip_but_keeps_the_rise(tmp_path):
+    db = str(tmp_path / "dip_overlap.db")
+    lunch = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
+    _seed_events_curve(db, START, days=4, events=[{"at": lunch, "amp": 2.5, "dip": 1.0}])
+    _meal(db, lunch.replace(tzinfo=None), "Lunch")
+    _meal(db, (lunch + timedelta(minutes=150)).replace(tzinfo=None), "Biscuit")
+    out = meals.analyse(db, "2026-11-02", "2026-11-02")
+    resp = next(m["response"] for m in out["meals"] if m["description"] == "Lunch")
+    assert "dip_mmol" not in resp and "dip_overlap" in resp["flags"]
+    assert resp["rise_mmol"] >= 2.0
+    assert "overlap" not in resp["flags"]  # snack is outside the 2 h rise window
+
+
+def test_meal_in_csv_only_stretch_gets_a_response_when_live_data_exists(tmp_path):
+    """Window-wide 1-min spacing must not reject a meal in 15-min CSV history."""
+    db = str(tmp_path / "mixed.db")
+    rows = []
+    t = START
+    meal_t = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
+    while t < datetime(2026, 11, 7, tzinfo=timezone.utc):
+        csv_era = t < datetime(2026, 11, 5, tzinfo=timezone.utc)
+        x = (t - meal_t).total_seconds() / 60
+        v = 5.0 + (2.5 * math.exp(-((x - 45) ** 2) / (2 * 20 ** 2)) if 0 <= x <= 120 else 0)
+        rows.append({"time": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     "source": "libreview_csv" if csv_era else "nightscout",
+                     "mg_dl": round(v * glucose.MGDL_PER_MMOL, 1), "sensor_id": "A",
+                     "record_type": "historic" if csv_era else "cgm"})
+        t += timedelta(minutes=15 if csv_era else 1)
+    glucose.upsert_readings(db, rows)
+    _meal(db, meal_t.replace(tzinfo=None), "Toast")
+    out = meals.analyse(db, "2026-11-01", "2026-11-06")
+    resp = out["meals"][0].get("response")
+    assert resp is not None and resp["rise_mmol"] >= 1.5
 
 
 def test_sluggishness_link_correlation_and_ranking(tmp_path, monkeypatch):

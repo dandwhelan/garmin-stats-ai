@@ -158,7 +158,7 @@ def _is_clean_response(meal: dict[str, Any]) -> bool:
     resp = meal.get("response")
     if not resp:
         return False
-    return not (set(resp.get("flags", [])) & {"overlap", "exercise"})
+    return not (set(resp.get("flags", [])) & meals.CONFOUNDING_FLAGS)
 
 
 def _parse_today(today: str | None) -> tuple[date, datetime | None, str]:
