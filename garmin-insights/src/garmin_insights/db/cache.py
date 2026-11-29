@@ -30,6 +30,7 @@ from garmin_insights.insights.glucose import SUMMARY_KEYS as GLUCOSE_SUMMARY_KEY
 from garmin_insights.insights.glucose import daily_metrics as glucose_daily_metrics
 from garmin_insights.insights.meals import daily_meal_metrics
 from garmin_insights.insights.supplements import daily_supplements
+from garmin_insights.insights.day_review import daily_answers
 from garmin_insights.stats_utils import metabolic_age_years, to_kg
 
 logger = logging.getLogger(__name__)
@@ -178,6 +179,12 @@ class CacheBuilder:
             logger.debug("Supplement log failed for %s..%s: %s", start, end, e)
             supplements_by_day = {}
 
+        try:
+            day_answers_by_day = daily_answers(repo.db_path, start, end)
+        except Exception as e:
+            logger.debug("Day-review answers failed for %s..%s: %s", start, end, e)
+            day_answers_by_day = {}
+
         lj = repo.query_lifestyle_journal(start, end)
         lj_by_day: dict[str, list[pd.Series]] = {}
         if not lj.empty and "date" in lj.columns:
@@ -198,6 +205,7 @@ class CacheBuilder:
             "meals": meals_by_day,
             "checkins": checkins_by_day,
             "supplements": supplements_by_day,
+            "day_answers": day_answers_by_day,
             "lj": lj_by_day,
         }
 
@@ -343,6 +351,12 @@ class CacheBuilder:
             # Text (like ``note``) so numeric scans over summary keys skip it.
             summary["supplements"] = ", ".join(supp["names"])
             lifestyle.update(supp["lifestyle"])
+
+        # -- "How was my day?" answers — what the user said happened at each
+        # flagged moment (text, so numeric scans skip it).
+        answers = data.get("day_answers", {}).get(date)
+        if answers:
+            summary["day_answers"] = answers
 
         return summary, lifestyle
 

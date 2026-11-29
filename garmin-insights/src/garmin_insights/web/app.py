@@ -1513,6 +1513,105 @@ async def nutrition_review(
         raise HTTPException(status_code=500, detail=str(ex))
 
 
+class DayAnswerRequest(BaseModel):
+    user: str = "default"
+    date: str
+    moment_key: str
+    kind: str
+    moment_time: str
+    label: str = ""
+    choice: str = ""
+    note: str = ""
+
+
+# Month calendars rescan every day's intraday series (~0.2 s a day), so each
+# (user, month) is kept briefly and dropped whenever an answer is saved.
+_DAY_CAL_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_DAY_CAL_TTL = 600
+
+
+def _summaries_by_date(bundle, start: str, end: str) -> dict[str, dict]:
+    try:
+        rows = bundle.agent._memory.get_daily_summaries_range(start, end) or []
+    except Exception:
+        return {}
+    return {r["date"]: r for r in rows if r.get("date")}
+
+
+@app.get("/api/day-review")
+async def day_review_get(user: str = Query(default="default"), date: str | None = Query(default=None)):
+    """Journal → My Day: the day's notable moments (stress peaks, glucose
+    swings, heart-rate spikes, unrecorded movement, plus sleep / meals /
+    activities for context), a question on each one the data can't explain,
+    saved answers, and a short recap."""
+    from garmin_insights.insights import day_review
+
+    bundle = await _require_user(user)
+    day = date or datetime.now().strftime("%Y-%m-%d")
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    summary = (await loop.run_in_executor(None, _summaries_by_date, bundle, day, day)).get(day)
+    try:
+        return await loop.run_in_executor(None, day_review.review_day, db, day, summary)
+    except Exception as ex:
+        logger.exception("Day review failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+@app.post("/api/day-review/answer")
+async def day_review_answer(req: DayAnswerRequest):
+    """Save (or, with empty choice and note, clear) the answer to one moment;
+    rebuilds that day's summary so the AI sees it."""
+    from garmin_insights.insights import day_review
+
+    bundle = await _require_user(req.user)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    try:
+        stored = await loop.run_in_executor(None, lambda: day_review.save_answer(
+            db, req.date, req.moment_key, kind=req.kind, moment_time=req.moment_time,
+            label=req.label, choice=req.choice, note=req.note))
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    for key in [k for k in _DAY_CAL_CACHE if k[0] == req.user]:
+        _DAY_CAL_CACHE.pop(key, None)
+    await loop.run_in_executor(None, _rebuild_days, bundle, req.date)
+    return {"stored": stored}
+
+
+@app.get("/api/day-review/calendar")
+async def day_review_calendar(user: str = Query(default="default"), month: str | None = Query(default=None)):
+    """Per-day question / answered counts for one month (``YYYY-MM``)."""
+    from garmin_insights.insights import day_review
+
+    bundle = await _require_user(user)
+    month = month or datetime.now().strftime("%Y-%m")
+    try:
+        first = datetime.strptime(month + "-01", "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+    key = (user, month)
+    hit = _DAY_CAL_CACHE.get(key)
+    if hit and time.time() - hit[0] < _DAY_CAL_TTL:
+        return hit[1]
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    summaries = await loop.run_in_executor(
+        None, _summaries_by_date, bundle, first.strftime("%Y-%m-%d"), last.strftime("%Y-%m-%d"))
+    try:
+        result = await loop.run_in_executor(None, day_review.month_overview, db, month, summaries)
+    except Exception as ex:
+        logger.exception("Day review calendar failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+    _DAY_CAL_CACHE[key] = (time.time(), result)
+    return result
+
+
 @app.get("/api/peak-time")
 async def peak_time_profile(
     user: str = Query(default="default"),

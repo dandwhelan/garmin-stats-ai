@@ -25,7 +25,7 @@
       document.documentElement.lang = lang === 'zh-CN' ? 'zh-CN' : 'en';
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261129n" />
+  <link rel="stylesheet" href="/static/style.css?v=20261129p" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -932,6 +932,7 @@
       <div class="journal-subtabs" id="journal-subtabs" role="tablist" aria-label="Journal sections">
         <button type="button" class="journal-subtab active" data-jtab="notes" role="tab" aria-selected="true">📝 Daily Note</button>
         <button type="button" class="journal-subtab" data-jtab="experiment" role="tab" aria-selected="false">🧪 Glucose Experiment <span id="jtab-nudge-dot" class="jtab-dot" hidden></span></button>
+        <button type="button" class="journal-subtab" data-jtab="myday" role="tab" aria-selected="false">🌙 My Day</button>
         <button type="button" class="journal-subtab" data-jtab="food" role="tab" aria-selected="false">🥗 Food</button>
         <button type="button" class="journal-subtab" data-jtab="glucose" role="tab" aria-selected="false">🩸 Glucose</button>
         <button type="button" class="journal-subtab" data-jtab="weighin" role="tab" aria-selected="false">⚖️ Weigh-in</button>
@@ -1086,6 +1087,41 @@
             <span id="checkin-status" class="journal-status"></span>
           </div>
           <div id="checkin-list" class="meal-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sub-tab: My Day (moments, questions, recap, calendar) -->
+    <section class="journal-subpanel" id="jpanel-myday" data-jpanel="myday" hidden>
+      <div class="journal-layout myday-layout">
+        <div class="journal-left">
+          <div class="journal-card myday-recap" id="myday-recap-card">
+            <div class="food-head">
+              <h2>How was my day? <span class="info-icon" tabindex="0">i<span class="info-tooltip">Looks through the day's Garmin and glucose data for moments worth a second look: <b>stress</b> that stayed high (≥60, peaking ≥75) for 15 minutes or more, <b>heart rate</b> 40+ bpm above resting while you were still, <b>glucose</b> rising 2 mmol/L or more within an hour or dropping under 3.9, and long stretches on your feet that weren't recorded as an activity. Workouts, logged meals and sleep are shown for context. Anything the data can't explain gets a question; your answers are saved to that day and the AI reads them alongside your metrics. Garmin "stress" is a heart-rate-variability estimate of physiological strain, not a measure of how you felt.</span></span></h2>
+              <div class="food-date-nav">
+                <button type="button" class="secondary-btn food-nav-btn" id="myday-prev" aria-label="Previous day">‹</button>
+                <input type="date" id="myday-date">
+                <button type="button" class="secondary-btn food-nav-btn" id="myday-next" aria-label="Next day">›</button>
+              </div>
+            </div>
+            <div id="myday-recap"></div>
+          </div>
+          <div class="journal-card myday-timeline-card">
+            <div id="myday-timeline" class="myday-timeline"></div>
+          </div>
+        </div>
+        <div class="journal-recent myday-side">
+          <div class="journal-calendar myday-calendar" id="myday-calendar">
+            <div class="cal-header">
+              <button type="button" class="cal-nav" id="myday-cal-prev" aria-label="Previous month">‹</button>
+              <span class="cal-title" id="myday-cal-title"></span>
+              <button type="button" class="cal-nav" id="myday-cal-next" aria-label="Next month">›</button>
+            </div>
+            <div class="cal-grid" id="myday-cal-grid"></div>
+            <p class="cal-legend myday-legend"><span class="myday-legend-item"><span class="cal-dot-legend myday-open"></span> questions waiting</span><span class="myday-legend-item"><span class="cal-dot-legend"></span> all answered</span></p>
+          </div>
+          <h3>Days to review</h3>
+          <div id="myday-pending" class="myday-pending"></div>
         </div>
       </div>
     </section>
@@ -1254,7 +1290,7 @@
     </div>
   </aside>
 
-  <script src="/static/i18n.js?v=20261129n"></script>
-  <script src="/static/app.js?v=20261129n"></script>
+  <script src="/static/i18n.js?v=20261129p"></script>
+  <script src="/static/app.js?v=20261129p"></script>
 </body>
 </html>
