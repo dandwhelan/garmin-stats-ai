@@ -20,7 +20,7 @@
       document.documentElement.dataset.themePref = pref;
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261127a" />
+  <link rel="stylesheet" href="/static/style.css?v=20261129f" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -922,12 +922,14 @@
 
   <!-- Journal Tab (4 focused sub-tabs for desktop & mobile) -->
   <main id="tab-journal" class="tab-panel">
-    <nav class="journal-subtabs" id="journal-subtabs" role="tablist" aria-label="Journal sections">
-      <button type="button" class="journal-subtab active" data-jtab="notes" role="tab" aria-selected="true">📝 Daily Note</button>
-      <button type="button" class="journal-subtab" data-jtab="experiment" role="tab" aria-selected="false">🧪 Glucose Experiment <span id="jtab-nudge-dot" class="jtab-dot" hidden></span></button>
-      <button type="button" class="journal-subtab" data-jtab="glucose" role="tab" aria-selected="false">🩸 Glucose</button>
-      <button type="button" class="journal-subtab" data-jtab="weighin" role="tab" aria-selected="false">⚖️ Weigh-in</button>
-    </nav>
+    <div class="journal-subtabs-wrap">
+      <div class="journal-subtabs" id="journal-subtabs" role="tablist" aria-label="Journal sections">
+        <button type="button" class="journal-subtab active" data-jtab="notes" role="tab" aria-selected="true">📝 Daily Note</button>
+        <button type="button" class="journal-subtab" data-jtab="experiment" role="tab" aria-selected="false">🧪 Glucose Experiment <span id="jtab-nudge-dot" class="jtab-dot" hidden></span></button>
+        <button type="button" class="journal-subtab" data-jtab="glucose" role="tab" aria-selected="false">🩸 Glucose</button>
+        <button type="button" class="journal-subtab" data-jtab="weighin" role="tab" aria-selected="false">⚖️ Weigh-in</button>
+      </div>
+    </div>
 
     <!-- Sub-tab 1: Daily Note -->
     <section class="journal-subpanel active" id="jpanel-notes" data-jpanel="notes">
@@ -1022,50 +1024,26 @@
             <label class="meal-desc">Note (optional) <input type="text" id="checkin-note" maxlength="200" placeholder="e.g. Post-lunch dip, sharp focus after walk"></label>
           </div>
           <div class="checkin-sliders">
-            <div class="checkin-pill-row" data-field="energy">
-              <div class="checkin-pill-head"><span>Energy</span><strong id="checkin-energy-val">3 / 5</strong></div>
-              <input type="hidden" id="checkin-energy" value="3">
-              <div class="checkin-pills" role="group" aria-label="Energy 1 to 5">
-                <button type="button" class="checkin-pill" data-val="1">1</button>
-                <button type="button" class="checkin-pill" data-val="2">2</button>
-                <button type="button" class="checkin-pill active" data-val="3">3</button>
-                <button type="button" class="checkin-pill" data-val="4">4</button>
-                <button type="button" class="checkin-pill" data-val="5">5</button>
-              </div>
-            </div>
-            <div class="checkin-pill-row" data-field="focus">
-              <div class="checkin-pill-head"><span>Focus</span><strong id="checkin-focus-val">3 / 5</strong></div>
-              <input type="hidden" id="checkin-focus" value="3">
-              <div class="checkin-pills" role="group" aria-label="Focus 1 to 5">
-                <button type="button" class="checkin-pill" data-val="1">1</button>
-                <button type="button" class="checkin-pill" data-val="2">2</button>
-                <button type="button" class="checkin-pill active" data-val="3">3</button>
-                <button type="button" class="checkin-pill" data-val="4">4</button>
-                <button type="button" class="checkin-pill" data-val="5">5</button>
-              </div>
-            </div>
-            <div class="checkin-pill-row" data-field="hunger">
-              <div class="checkin-pill-head"><span>Hunger</span><strong id="checkin-hunger-val">3 / 5</strong></div>
-              <input type="hidden" id="checkin-hunger" value="3">
-              <div class="checkin-pills" role="group" aria-label="Hunger 1 to 5">
-                <button type="button" class="checkin-pill" data-val="1">1</button>
-                <button type="button" class="checkin-pill" data-val="2">2</button>
-                <button type="button" class="checkin-pill active" data-val="3">3</button>
-                <button type="button" class="checkin-pill" data-val="4">4</button>
-                <button type="button" class="checkin-pill" data-val="5">5</button>
-              </div>
-            </div>
-            <div class="checkin-pill-row" data-field="mood">
-              <div class="checkin-pill-head"><span>Mood</span><strong id="checkin-mood-val">3 / 5</strong></div>
-              <input type="hidden" id="checkin-mood" value="3">
-              <div class="checkin-pills" role="group" aria-label="Mood 1 to 5">
-                <button type="button" class="checkin-pill" data-val="1">1</button>
-                <button type="button" class="checkin-pill" data-val="2">2</button>
-                <button type="button" class="checkin-pill active" data-val="3">3</button>
-                <button type="button" class="checkin-pill" data-val="4">4</button>
-                <button type="button" class="checkin-pill" data-val="5">5</button>
-              </div>
-            </div>
+            <label class="checkin-slider-row">
+              <span>Energy</span>
+              <input type="range" id="checkin-energy" min="1" max="5" step="1" value="3">
+              <strong id="checkin-energy-val">3 / 5</strong>
+            </label>
+            <label class="checkin-slider-row">
+              <span>Focus</span>
+              <input type="range" id="checkin-focus" min="1" max="5" step="1" value="3">
+              <strong id="checkin-focus-val">3 / 5</strong>
+            </label>
+            <label class="checkin-slider-row">
+              <span>Hunger</span>
+              <input type="range" id="checkin-hunger" min="1" max="5" step="1" value="3">
+              <strong id="checkin-hunger-val">3 / 5</strong>
+            </label>
+            <label class="checkin-slider-row">
+              <span>Mood</span>
+              <input type="range" id="checkin-mood" min="1" max="5" step="1" value="3">
+              <strong id="checkin-mood-val">3 / 5</strong>
+            </label>
           </div>
           <div class="journal-actions">
             <button id="checkin-save" class="primary-btn meal-touch-btn" type="button">Save check-in</button>
@@ -1205,6 +1183,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=20261129e"></script>
+  <script src="/static/app.js?v=20261129f"></script>
 </body>
 </html>
