@@ -1239,21 +1239,16 @@ async def meals_delete(meal_id: int, user: str = Query(default="default")):
 
 @app.post("/api/meals/estimate")
 async def meals_estimate(req: MealEstimateRequest):
-    """Claude vision estimate of a meal photo (items, macros, tags).
+    """Vision estimate of 1..5 meal photos (items, macros, tags).
 
-    Nothing is saved — the browser fills the meal form with the estimate for
-    the user to correct, then saves it with source="photo".
+    Uses Gemini when ``GEMINI_API_KEY`` is configured, otherwise falls back to
+    Anthropic. Nothing is saved — the browser fills the meal form with the
+    estimate for the user to correct, then saves it with source="photo".
     """
     from garmin_insights.insights import meals
 
     bundle = await _require_user(req.user)
     settings = bundle.agent._settings
-    client = getattr(bundle.agent, "_client", None)
-    if client is None:
-        if not getattr(settings, "anthropic_api_key", ""):
-            raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY is not set")
-        import anthropic
-        client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
     if req.images:
         imgs = [(im.image_b64, im.media_type) for im in req.images]
     elif req.image_b64:
@@ -1266,7 +1261,28 @@ async def meals_estimate(req: MealEstimateRequest):
     for img_b64, _ in imgs:
         if len(img_b64) > max_b64:
             raise HTTPException(status_code=413, detail="Image larger than 5 MB")
+
+    gemini_key = (getattr(settings, "gemini_api_key", "") or "").strip()
     loop = asyncio.get_event_loop()
+    if gemini_key:
+        gemini_model = getattr(settings, "gemini_model", "gemini-2.5-flash") or "gemini-2.5-flash"
+        try:
+            est = await loop.run_in_executor(
+                None, meals.estimate_from_photos_gemini, gemini_key, gemini_model, imgs, req.note,
+            )
+        except ValueError as ex:
+            raise HTTPException(status_code=400, detail=str(ex))
+        except Exception as ex:
+            logger.exception("Meal photo estimate (Gemini) failed")
+            raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
+        return {"estimate": est, "provider": "gemini"}
+
+    client = getattr(bundle.agent, "_client", None)
+    if client is None:
+        if not getattr(settings, "anthropic_api_key", ""):
+            raise HTTPException(status_code=503, detail="Set GEMINI_API_KEY or ANTHROPIC_API_KEY")
+        import anthropic
+        client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
     try:
         est = await loop.run_in_executor(
             None, meals.estimate_from_photos, client, settings.claude_model,
@@ -1277,7 +1293,7 @@ async def meals_estimate(req: MealEstimateRequest):
     except Exception as ex:
         logger.exception("Meal photo estimate failed")
         raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
-    return {"estimate": est}
+    return {"estimate": est, "provider": "anthropic"}
 
 
 @app.get("/api/meals/barcode/{code}")

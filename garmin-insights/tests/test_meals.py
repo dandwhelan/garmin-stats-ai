@@ -291,6 +291,64 @@ def test_api_estimate_uses_agent_client(api_client, monkeypatch):
     assert api_client.post("/api/meals/estimate", json={"user": "default", "images": too_many}).status_code == 400
 
 
+def test_api_estimate_prefers_gemini_when_configured(api_client, monkeypatch):
+    from garmin_insights.web import app as app_module
+
+    captured = {}
+
+    class _FakeResp:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "candidates": [{
+                    "content": {
+                        "parts": [{
+                            "text": json.dumps({
+                                "description": "Skyr bowl with berries and granola",
+                                "items": [{"name": "skyr", "grams": 150}],
+                                "carbs_g": 42, "sugar_g": 18, "protein_g": 20,
+                                "fat_g": 8, "fibre_g": 6, "kcal": 325,
+                                "tags": ["Dairy", "Fruit"], "confidence": "medium",
+                                "notes": "estimated granola portion",
+                            })
+                        }]
+                    }
+                }]
+            }
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return _FakeResp()
+
+    monkeypatch.setattr(meals.requests, "post", _fake_post)
+    bundle = app_module._users.get("default")
+    monkeypatch.setattr(bundle.agent._settings, "gemini_api_key", "test-gem-key", raising=False)
+    monkeypatch.setattr(bundle.agent._settings, "gemini_model", "gemini-2.5-flash", raising=False)
+
+    r = api_client.post("/api/meals/estimate", json={
+        "user": "default",
+        "images": [
+            {"image_b64": "aGVsbG8=", "media_type": "image/jpeg"},
+            {"image_b64": "d29ybGQ=", "media_type": "image/png"},
+        ],
+        "note": "with coffee",
+    })
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["provider"] == "gemini"
+    assert body["estimate"]["description"] == "Skyr bowl with berries and granola"
+    assert body["estimate"]["tags"] == ["dairy", "fruit"]
+    assert captured["headers"]["x-goog-api-key"] == "test-gem-key"
+    assert "gemini-2.5-flash:generateContent" in captured["url"]
+    parts = captured["json"]["contents"][0]["parts"]
+    assert sum(1 for p in parts if "inline_data" in p) == 2
+
+
 def test_agent_tool_get_meal_responses(sample_settings):
     from garmin_insights.db.memory import MemoryStore
     from garmin_insights.db.sqlite_repo import SqliteRepo

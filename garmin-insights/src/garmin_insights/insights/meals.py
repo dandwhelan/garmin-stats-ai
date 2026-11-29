@@ -337,15 +337,42 @@ _MEDIA_TYPES = ("image/jpeg", "image/png", "image/webp", "image/gif")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_PHOTOS = 5
 
+GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
-def estimate_from_photos(client: Any, model: str, images: list[tuple[str, str]],
-                         note: str = "") -> dict[str, Any]:
-    """Ask Claude for a structured macro estimate from 1..MAX_PHOTOS meal photos."""
+_GEMINI_ESTIMATE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "description": {"type": "STRING"},
+        "items": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {"type": "STRING"},
+                    "grams": {"type": "NUMBER"},
+                },
+                "required": ["name"],
+            },
+        },
+        "carbs_g": {"type": "NUMBER"},
+        "sugar_g": {"type": "NUMBER"},
+        "protein_g": {"type": "NUMBER"},
+        "fat_g": {"type": "NUMBER"},
+        "fibre_g": {"type": "NUMBER"},
+        "kcal": {"type": "NUMBER"},
+        "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "confidence": {"type": "STRING", "enum": ["low", "medium", "high"]},
+        "notes": {"type": "STRING"},
+    },
+    "required": ["description", "carbs_g", "protein_g", "fat_g", "kcal", "confidence"],
+}
+
+
+def _validate_photos(images: list[tuple[str, str]]) -> None:
     if not images:
         raise ValueError("at least one image is required")
     if len(images) > MAX_PHOTOS:
         raise ValueError(f"at most {MAX_PHOTOS} images are allowed")
-    content: list[dict[str, Any]] = []
     for image_b64, media_type in images:
         if media_type not in _MEDIA_TYPES:
             raise ValueError(f"unsupported image type {media_type!r}")
@@ -355,16 +382,35 @@ def estimate_from_photos(client: Any, model: str, images: list[tuple[str, str]],
             raise ValueError("image is not valid base64") from None
         if len(raw) > MAX_IMAGE_BYTES:
             raise ValueError("image is larger than 5 MB")
-        content.append({
-            "type": "image",
-            "source": {"type": "base64", "media_type": media_type, "data": image_b64},
-        })
+
+
+def _build_estimate_prompt(n_images: int, note: str = "") -> str:
     prompt = _ESTIMATE_PROMPT
-    if len(images) > 1:
+    if n_images > 1:
         prompt += _ESTIMATE_MULTI_NOTE
     if note.strip():
         prompt += f"\n\nThe user adds: {note.strip()[:500]}"
-    content.append({"type": "text", "text": prompt})
+    return prompt
+
+
+def _normalise_estimate(est: dict[str, Any]) -> dict[str, Any]:
+    out = dict(est)
+    for f in MACRO_FIELDS:
+        if f in out:
+            out[f] = _clean_macro(out[f])
+    out["tags"] = [str(t).lower() for t in out.get("tags") or []][:8]
+    return out
+
+
+def estimate_from_photos(client: Any, model: str, images: list[tuple[str, str]],
+                         note: str = "") -> dict[str, Any]:
+    """Ask Claude for a structured macro estimate from 1..MAX_PHOTOS meal photos."""
+    _validate_photos(images)
+    content: list[dict[str, Any]] = [
+        {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}}
+        for image_b64, media_type in images
+    ]
+    content.append({"type": "text", "text": _build_estimate_prompt(len(images), note)})
     response = client.messages.create(
         model=model,
         max_tokens=1500,
@@ -374,13 +420,60 @@ def estimate_from_photos(client: Any, model: str, images: list[tuple[str, str]],
     )
     for block in response.content:
         if getattr(block, "type", None) == "tool_use":
-            est = dict(block.input)
-            for f in MACRO_FIELDS:
-                if f in est:
-                    est[f] = _clean_macro(est[f])
-            est["tags"] = [str(t).lower() for t in est.get("tags") or []][:8]
-            return est
+            return _normalise_estimate(block.input)
     raise RuntimeError("model returned no estimate")
+
+
+def estimate_from_photos_gemini(
+    api_key: str,
+    model: str,
+    images: list[tuple[str, str]],
+    note: str = "",
+    timeout: float = 45,
+) -> dict[str, Any]:
+    """Ask Gemini REST API for a structured macro estimate from 1..MAX_PHOTOS meal photos."""
+    if not (api_key or "").strip():
+        raise ValueError("GEMINI_API_KEY is not set")
+    _validate_photos(images)
+    parts: list[dict[str, Any]] = [
+        {"inline_data": {"mime_type": media_type, "data": image_b64}}
+        for image_b64, media_type in images
+    ]
+    parts.append({"text": _build_estimate_prompt(len(images), note)})
+    payload = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": _GEMINI_ESTIMATE_SCHEMA,
+            "temperature": 0.2,
+            "maxOutputTokens": 1500,
+        },
+    }
+    r = requests.post(
+        GEMINI_API_URL.format(model=model),
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key.strip()},
+        json=payload,
+        timeout=timeout,
+    )
+    if not r.ok:
+        detail = r.text[:400]
+        try:
+            detail = r.json().get("error", {}).get("message") or detail
+        except Exception:
+            pass
+        raise RuntimeError(f"Gemini API HTTP {r.status_code}: {detail}")
+    body = r.json()
+    for cand in body.get("candidates") or []:
+        for part in (cand.get("content") or {}).get("parts") or []:
+            text = part.get("text")
+            if text:
+                try:
+                    parsed = json.loads(text)
+                except json.JSONDecodeError as ex:
+                    raise RuntimeError(f"Gemini returned invalid JSON: {ex}") from None
+                if isinstance(parsed, dict):
+                    return _normalise_estimate(parsed)
+    raise RuntimeError("Gemini returned no estimate")
 
 
 def estimate_from_photo(client: Any, model: str, image_b64: str, media_type: str,

@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     # Claude / Anthropic
     anthropic_api_key: str = ""
     claude_model: str = "claude-sonnet-5"
+
+    # Gemini (optional — used for meal photo estimates when set)
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
     # Reasoning depth / cost lever for adaptive-thinking models: one of
     # low | medium | high | xhigh | max. Lower effort = fewer thinking/output
     # tokens = lower cost (output tokens are the pricey side), at the cost of
@@ -191,6 +195,10 @@ class Settings(BaseSettings):
             updates["birth_date"] = per_user["BIRTH_DATE"]
         if per_user.get("GLUCOSE_UNITS"):
             updates["glucose_units"] = per_user["GLUCOSE_UNITS"]
+        if per_user.get("GEMINI_API_KEY"):
+            updates["gemini_api_key"] = per_user["GEMINI_API_KEY"]
+        if per_user.get("GEMINI_MODEL"):
+            updates["gemini_model"] = per_user["GEMINI_MODEL"]
         return self.model_copy(update=updates)
 
 
