@@ -163,6 +163,18 @@
     'Cumin': '孜然', 'Turmeric': '姜黄', 'Paprika': '红椒粉', 'Cinnamon': '肉桂', 'Ginger': '姜', 'Nutmeg': '肉豆蔻',
     'Cardamom': '豆蔻', 'Cloves': '丁香', 'Star anise': '八角', 'Saffron': '藏红花', 'Vanilla': '香草', 'Curry spices': '咖喱香料',
     'Mixed herbs': '混合香草',
+    // My Day sub-tab
+    '🌙 My Day': '🌙 我的一天', 'How was my day?': '今天过得怎么样？', 'Days to review': '待回顾的日子', 'questions waiting': '有待回答的问题',
+    'all answered': '已全部回答', '✓ Saved': '✓ 已保存', '✓ All answered': '✓ 已全部回答', 'Nothing unexplained — no questions for this day.': '没有无法解释的情况 — 这一天没有问题。',
+    'A quiet day — nothing stood out in the data.': '平静的一天 — 数据中没有突出的情况。', 'Nothing to show for this day.': '这一天没有可显示的内容。', 'Every day this month is answered.': '本月每天都已回答。', 'Add a detail (optional)': '补充细节（可选）',
+    'Your note': '你的备注', 'What was going on?': '当时发生了什么？', 'What was happening?': '当时在做什么？', 'Did you eat or drink something?': '你吃了或喝了什么吗？',
+    'How did you feel?': '你感觉怎么样？', 'What were you doing?': '你在做什么？', 'Work': '工作', 'Family': '家庭',
+    'Commute / driving': '通勤 / 开车', 'Caffeine': '咖啡因', 'Social': '社交', 'Worry': '担忧',
+    'Not sure': '不确定', 'Stress or anxiety': '压力或焦虑', 'Hot shower / bath': '热水淋浴 / 泡澡', 'Unrecorded exercise': '未记录的运动',
+    'Feeling ill': '身体不适', 'Ate something': '吃了东西', 'Sugary drink': '含糖饮料', 'Exercise': '运动',
+    'Felt fine': '感觉还好', 'Shaky / hungry': '发抖 / 饥饿', 'Tired / foggy': '疲倦 / 昏沉', 'Lying on the sensor': '压到了传感器',
+    'Walk': '散步', 'Housework': '家务', 'Shopping': '购物', 'With the kids': '陪孩子',
+    'Other': '其他', 'A steady day': '平稳的一天', 'A steady day so far': '目前为止平稳的一天',
     // Food sub-tab
     '🥗 Food': '🥗 饮食', 'Food': '饮食', 'Plants this week': '本周植物种类',
     'Protein': '蛋白质', 'Fibre': '膳食纤维', 'Carbs': '碳水', 'Fat': '脂肪', 'Sugars': '糖',
@@ -250,12 +262,31 @@
 
   // ---- patterns for text built at runtime ---------------------------------
   const UNIT = { s: '秒', m: '分钟', h: '小时', d: '天' };
+  const zhDur = d => d.replace(/(\d+) h (\d+) min/, '$1 小时 $2 分钟').replace(/(\d+) min/, '$1 分钟');
   const PATTERNS = [
     [/^Synced (\d+)([mhd]) ago$/, (_, n, u) => `${n}${UNIT[u]}前已同步`],
     [/^Good (morning|afternoon|evening)(?:, (.+))?\.$/,
       (_, part, name) => `${{ morning: '早上好', afternoon: '下午好', evening: '晚上好' }[part]}${name ? `，${name}` : ''}。`],
     [/^\d[\d.,]* (?:kcal|g (?:protein|fibre|carbs))(?: · \d[\d.,]* (?:kcal|g (?:protein|fibre|carbs)))*$/,
       m => m.replace(/g protein/g, 'g 蛋白质').replace(/g fibre/g, 'g 纤维').replace(/g carbs/g, 'g 碳水')],
+    [/^Stress (\d+) for (.+)$/, (_, v, d) => `压力 ${v}，持续 ${zhDur(d)}`],
+    [/^Heart rate (\d+) bpm while still$/, (_, v) => `静止时心率 ${v} bpm`],
+    [/^Glucose ([\d.]+) → ([\d.]+)$/, (_, a, b) => `血糖 ${a} → ${b}`],
+    [/^Glucose down to ([\d.]+)$/, (_, v) => `血糖降至 ${v}`],
+    [/^On your feet for (.+)$/, (_, d) => `走动了 ${zhDur(d)}`],
+    [/^(\d+) of (\d+) answered$/, (_, a, b) => `已回答 ${a} / ${b}`],
+    [/^(\d+) to answer$/, (_, n) => `${n} 个待回答`],
+    [/^\+ (\d+) more days with questions — pick them on the calendar\.$/, (_, n) => `还有 ${n} 天有问题 — 请在日历中选择。`],
+    [/^(?:(?:[Bb]usy|[Aa]ctive|[Ss]teady) (?:morning|afternoon|evening|all day)(?: and (?:afternoon|evening))*(?:, |$))+$/,
+      m => m.toLowerCase().replace(/busy|active|steady|all day|morning|afternoon|evening| and |, /g, w => (
+        { busy: '忙碌的', active: '活跃的', steady: '平稳的', 'all day': '一整天', morning: '上午', afternoon: '下午',
+          evening: '晚上', ' and ': '和', ', ': '，' }[w])).replace(/\s+/g, '')],
+    [/^Body Battery (\d+) → (\d+)( so far)?\.$/, (_, a, b, f) => `身体电量 ${a} → ${b}${f ? '（截至目前）' : ''}。`],
+    [/^Stress peaked at (\d+) around (\d\d:\d\d)(?: \(you said: (.+)\))?\.$/,
+      (_, v, t, said) => `压力在 ${t} 左右达到峰值 ${v}${said ? `（你说：${ZH[said] || said}）` : ''}。`],
+    [/^Glucose ([\d.]+)–([\d.]+) mmol\/L, (\d+)% in range(?:, (\d+) lows?)?\.$/,
+      (_, a, b, p, n) => `血糖 ${a}–${b} mmol/L，${p}% 在范围内${n ? `，${n} 次偏低` : ''}。`],
+    [/^([\d,]+) steps\.$/, (_, n) => `${n} 步。`],
     [/^([\d.,]+(?: g)?) to go$/, (_, v) => `还差 ${v}`],
     [/^([\d.,]+(?: g)?) left$/, (_, v) => `剩余 ${v}`],
     [/^([\d.,]+(?: g)?) over$/, (_, v) => `超出 ${v}`],

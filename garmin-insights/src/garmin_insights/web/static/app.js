@@ -2758,7 +2758,7 @@ function _syncCheckinReadouts() {
 }
 
 function setJournalSubtab(tabId) {
-  const valid = ['notes', 'experiment', 'food', 'glucose', 'weighin'];
+  const valid = ['notes', 'experiment', 'myday', 'food', 'glucose', 'weighin'];
   const id = valid.includes(tabId) ? tabId : 'notes';
   document.querySelectorAll('#journal-subtabs .journal-subtab').forEach(btn => {
     const on = btn.dataset.jtab === id;
@@ -2772,6 +2772,7 @@ function setJournalSubtab(tabId) {
   });
   localStorage.setItem('journal-subtab', id);
   if (id === 'food' && document.getElementById('tab-journal')?.classList.contains('active')) loadFood();
+  if (id === 'myday' && document.getElementById('tab-journal')?.classList.contains('active')) loadMyDay();
 }
 
 (function initJournalSubtabs() {
@@ -6982,6 +6983,7 @@ function ensureJournalTab() {
   loadJournalRecent();
   renderJournalCalendar();
   if (localStorage.getItem('journal-subtab') === 'food') loadFood();
+  if (localStorage.getItem('journal-subtab') === 'myday') loadMyDay();
 }
 
 function journalSetStatus(msg, isError) {
@@ -8022,4 +8024,310 @@ function renderPlants(p) {
       },
     },
   });
+}
+
+// ---- Journal → My Day: moments, questions, recap, calendar ----
+const MYDAY_ICONS = {
+  stress: '⚡', hr: '💓', glucose_rise: '🩸', glucose_low: '⬇️', moving: '🚶',
+  activity: '🏃', meal: '🍽️', sleep: '🌙',
+};
+let _mydayInit = false;
+let _mydayDate = null;
+let _mydayData = null;
+let _mydayCal = { year: null, month: null, days: {} };
+
+function _mydayShift(days) {
+  const el = document.getElementById('myday-date');
+  if (!el?.value) return;
+  const d = new Date(`${el.value}T12:00:00`);
+  d.setDate(d.getDate() + days);
+  const iso = d.toISOString().slice(0, 10);
+  if (iso > journalToday()) return;
+  openMyDay(iso);
+}
+
+function initMyDay() {
+  if (_mydayInit) return;
+  const el = document.getElementById('myday-date');
+  if (!el) return;
+  el.value = journalToday();
+  el.max = journalToday();
+  el.addEventListener('change', () => el.value && openMyDay(el.value));
+  document.getElementById('myday-prev')?.addEventListener('click', () => _mydayShift(-1));
+  document.getElementById('myday-next')?.addEventListener('click', () => _mydayShift(1));
+  document.getElementById('myday-cal-prev')?.addEventListener('click', () => _mydayMoveMonth(-1));
+  document.getElementById('myday-cal-next')?.addEventListener('click', () => _mydayMoveMonth(1));
+  document.getElementById('myday-timeline')?.addEventListener('click', _mydayTimelineClick);
+  document.getElementById('myday-timeline')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.classList.contains('myday-note')) { e.preventDefault(); e.target.blur(); }
+  });
+  document.getElementById('myday-timeline')?.addEventListener('focusout', e => {
+    if (e.target.classList.contains('myday-note')) _mydaySaveNote(e.target);
+  });
+  _mydayInit = true;
+}
+
+function loadMyDay() {
+  initMyDay();
+  const el = document.getElementById('myday-date');
+  openMyDay(el?.value || journalToday());
+}
+
+async function openMyDay(day) {
+  initMyDay();
+  _mydayDate = day;
+  const el = document.getElementById('myday-date');
+  if (el) el.value = day;
+  document.getElementById('myday-next').disabled = day >= journalToday();
+  const [y, m] = day.split('-').map(Number);
+  if (_mydayCal.year !== y || _mydayCal.month !== m - 1) {
+    _mydayCal.year = y; _mydayCal.month = m - 1;
+    renderMyDayCalendar();
+  } else {
+    _mydayMarkSelected();
+  }
+  try {
+    const res = await fetch(withUser(`/api/day-review?date=${day}`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (_mydayDate !== day) return;
+    _mydayData = data;
+    renderMyDay();
+  } catch (e) {
+    document.getElementById('myday-recap').innerHTML = `<span class="journal-hint">Could not load this day (${_esc(e.message)}).</span>`;
+    document.getElementById('myday-timeline').innerHTML = '';
+  }
+}
+
+function _mydaySpark(series) {
+  if (!series || series.length < 3) return '';
+  const vals = series.map(p => p[1]);
+  const w = 220, h = 34, lo = 0, hi = 100;
+  const pts = vals.map((v, i) => `${(i / (vals.length - 1) * w).toFixed(1)},${(h - (v - lo) / (hi - lo) * h).toFixed(1)}`).join(' ');
+  const y75 = (h - 0.75 * h).toFixed(1);
+  return `<svg class="myday-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+    <line x1="0" x2="${w}" y1="${y75}" y2="${y75}" class="myday-spark-ref"/>
+    <polyline points="${pts}" fill="none" stroke="${tc('#f87171')}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+// Moment details mix fixed phrases with meal names, so they're translated
+// fragment by fragment here rather than through the global catalogue.
+function _mydayL(text) {
+  if (!text || !(document.documentElement.lang || '').startsWith('zh')) return text;
+  const dur = d => d.replace(/(\d+) h (\d+) min/, '$1 小时 $2 分钟').replace(/^(\d+) min$/, '$1 分钟');
+  const rules = [
+    [/^(\d+ h \d+ min|\d+ min) after (.+?)( \(post-meal dip\))?$/, (_, d, w, dip) => `${w}后 ${dur(d)}${dip ? '（餐后回落）' : ''}`],
+    [/^sitting still$/, () => '静坐'],
+    [/^([\d,]+) steps$/, (_, n) => `${n} 步`],
+    [/^([\d,]+) steps, not recorded as an activity$/, (_, n) => `${n} 步，未记录为活动`],
+    [/^Body Battery (\d+) → (\d+)$/, (_, a, b) => `身体电量 ${a} → ${b}`],
+    [/^heart rate up to (\d+) bpm$/, (_, v) => `心率最高 ${v} bpm`],
+    [/^No activity recorded$/, () => '未记录活动'],
+    [/^during or just after activity$/, () => '运动期间或刚结束后'],
+    [/^sensor's first day — readings can run low$/, () => '传感器第一天 — 读数可能偏低'],
+    [/^Up ([\d.]+) mmol\/L in (.+)$/, (_, v, d) => `${dur(d)}内上升 ${v} mmol/L`],
+    [/^(.+) asleep$/, (_, d) => `睡眠 ${dur(d)}`],
+    [/^score (\d+)$/, (_, v) => `评分 ${v}`],
+    [/^woke on Body Battery (\d+)$/, (_, v) => `醒来时身体电量 ${v}`],
+    [/^([\d.]+) g carbs$/, (_, v) => `${v} g 碳水`],
+    [/^glucose ([\d.]+) → ([\d.]+)$/, (_, a, b) => `血糖 ${a} → ${b}`],
+    [/^avg (\d+) bpm$/, (_, v) => `平均 ${v} bpm`],
+    [/^(.+) at ≥ (\d+) bpm \(resting (\d+)\)$/, (_, d, v, r) => `${dur(d)} ≥ ${v} bpm（静息 ${r}）`],
+    [/^little movement$/, () => '几乎未活动'],
+    [/^(\d+ h \d+ min|\d+ min)$/, (_, d) => dur(d)],
+    [/^(.+) under ([\d.]+)$/, (_, d, v) => `低于 ${v} 共 ${dur(d)}`],
+  ];
+  return text.split(' · ').map(part => {
+    for (const [re, fn] of rules) if (re.test(part)) return part.replace(re, fn);
+    return part;
+  }).join(' · ');
+}
+
+function renderMyDay() {
+  const d = _mydayData || {};
+  const r = d.recap || {};
+  const recapEl = document.getElementById('myday-recap');
+  const isToday = d.date === journalToday();
+  if (!d.has_data) {
+    recapEl.innerHTML = `<p class="journal-hint">No Garmin data for this day${isToday ? ' yet' : ''}.</p>`;
+  } else {
+    const q = r.questions || 0, a = r.answered || 0;
+    const pct = q ? Math.round(a / q * 100) : 100;
+    const st = q && a >= q ? 'good' : 'progress';
+    recapEl.innerHTML = `
+      <p class="myday-headline">${_esc(r.headline || '')}</p>
+      <ul class="myday-lines">${(r.lines || []).map(l => `<li>${_esc(l)}</li>`).join('')}</ul>
+      ${q ? `<div class="myday-progress">
+        <div class="food-track"><div class="food-fill ${st}" style="width:${pct}%"></div></div>
+        <span class="food-bar-foot ${st}">${a >= q ? '✓ All answered' : `${a} of ${q} answered`}</span></div>`
+        : '<p class="journal-hint myday-none">Nothing unexplained — no questions for this day.</p>'}`;
+  }
+  const moments = d.moments || [];
+  const orphans = d.orphan_answers || [];
+  const tl = document.getElementById('myday-timeline');
+  if (!moments.length && !orphans.length) {
+    tl.innerHTML = `<p class="journal-hint">${d.has_data ? 'A quiet day — nothing stood out in the data.' : 'Nothing to show for this day.'}</p>`;
+    return;
+  }
+  tl.innerHTML = moments.map((m, i) => _mydayMoment(m, i)).join('') + orphans.map(o => `
+    <div class="myday-item tone-neutral"><span class="myday-time">${_esc(o.moment_time)}</span>
+      <span class="myday-node" aria-hidden="true">📝</span>
+      <div class="myday-body"><p class="myday-title">${_esc(o.label || 'Your note')}</p>
+      <p class="myday-detail">${_esc([o.choice, o.note].filter(Boolean).join(' — '))}</p></div></div>`).join('');
+}
+
+function _mydayMoment(m, i) {
+  const ans = m.answer || {};
+  const asked = !!m.question;
+  const chips = asked ? (m.choices || []).map(c =>
+    `<button type="button" class="meal-chip myday-choice${ans.choice === c ? ' active' : ''}" data-i="${i}" data-choice="${_esc(c)}">${_esc(c)}</button>`).join('') : '';
+  const answered = asked && (ans.choice || ans.note);
+  const time = m.end_time && m.end_time !== m.time && ['stress', 'hr', 'moving', 'activity'].includes(m.kind)
+    ? `${m.time}<small>–${m.end_time}</small>` : m.time;
+  return `<div class="myday-item tone-${m.tone || 'neutral'}${asked ? ' asked' : ''}${answered ? ' answered' : ''}" data-i="${i}">
+    <span class="myday-time">${time}</span>
+    <span class="myday-node" aria-hidden="true">${MYDAY_ICONS[m.kind] || '•'}</span>
+    <div class="myday-body">
+      <p class="myday-title">${_esc(m.title)}</p>
+      ${m.detail ? `<p class="myday-detail">${_esc(_mydayL(m.detail))}</p>` : ''}
+      ${m.kind === 'stress' ? _mydaySpark(m.series) : ''}
+      ${asked ? `<div class="myday-ask">
+        <p class="myday-question">${_esc(m.question)}${answered ? ' <span class="myday-saved">✓ Saved</span>' : ''}</p>
+        <div class="myday-choices">${chips}</div>
+        <input type="text" class="myday-note" data-i="${i}" maxlength="500" value="${_esc(ans.note || '')}" placeholder="Add a detail (optional)">
+      </div>` : ''}
+    </div></div>`;
+}
+
+async function _mydaySave(i, patch) {
+  const d = _mydayData;
+  const m = d?.moments?.[i];
+  if (!m) return;
+  const ans = { choice: '', note: '', ...(m.answer || {}), ...patch };
+  const body = {
+    user: activeUser, date: d.date, moment_key: (m.answer && m.answer.key) || m.key, kind: m.kind,
+    moment_time: m.time, label: m.label || m.title, choice: ans.choice || '', note: ans.note || '',
+  };
+  // Optimistic: a chip tap right after typing a note must build on both.
+  const prev = m.answer;
+  m.answer = (ans.choice || ans.note) ? { ...ans, key: body.moment_key } : undefined;
+  _mydayRecount();
+  renderMyDay();
+  try {
+    const res = await fetch('/api/day-review/answer', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+    _mydayCal.days[d.date] = { ...(_mydayCal.days[d.date] || {}), questions: d.recap.questions, answered: d.recap.answered };
+    _mydayPaintCalendar();
+  } catch (e) {
+    m.answer = prev;
+    _mydayRecount();
+    renderMyDay();
+    const item = document.querySelector(`.myday-item[data-i="${i}"] .myday-question`);
+    if (item) item.insertAdjacentHTML('beforeend', ` <span class="myday-error">Could not save: ${_esc(e.message)}</span>`);
+  }
+}
+
+function _mydayRecount() {
+  const asked = (_mydayData.moments || []).filter(m => m.question);
+  _mydayData.recap.questions = asked.length;
+  _mydayData.recap.answered = asked.filter(m => m.answer && (m.answer.choice || m.answer.note)).length;
+}
+
+function _mydayTimelineClick(e) {
+  const btn = e.target.closest('.myday-choice');
+  if (!btn) return;
+  const i = Number(btn.dataset.i);
+  const m = _mydayData?.moments?.[i];
+  const choice = btn.dataset.choice;
+  _mydaySave(i, { choice: m?.answer?.choice === choice ? '' : choice });
+}
+
+function _mydaySaveNote(input) {
+  const i = Number(input.dataset.i);
+  const m = _mydayData?.moments?.[i];
+  if (!m) return;
+  const note = input.value.trim();
+  if (note === ((m.answer && m.answer.note) || '')) return;
+  _mydaySave(i, { note });
+}
+
+function _mydayMoveMonth(delta) {
+  let { year, month } = _mydayCal;
+  month += delta;
+  if (month < 0) { month = 11; year -= 1; }
+  if (month > 11) { month = 0; year += 1; }
+  const now = new Date();
+  if (year > now.getFullYear() || (year === now.getFullYear() && month > now.getMonth())) return;
+  _mydayCal.year = year; _mydayCal.month = month;
+  renderMyDayCalendar();
+}
+
+async function renderMyDayCalendar() {
+  const { year, month } = _mydayCal;
+  const title = document.getElementById('myday-cal-title');
+  if (title) title.textContent = `${_CAL_MONTHS[month]} ${year}`;
+  _mydayCal.days = {};
+  _mydayPaintCalendar();
+  const key = `${year}-${String(month + 1).padStart(2, '0')}`;
+  try {
+    const res = await fetch(withUser(`/api/day-review/calendar?month=${key}`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (_mydayCal.year !== year || _mydayCal.month !== month) return;
+    _mydayCal.days = data.days || {};
+    if (_mydayData && _mydayData.recap && _mydayCal.days[_mydayData.date]) {
+      Object.assign(_mydayCal.days[_mydayData.date], { questions: _mydayData.recap.questions, answered: _mydayData.recap.answered });
+    }
+  } catch (e) { /* grid still renders, just unmarked */ }
+  _mydayPaintCalendar();
+}
+
+function _mydayPaintCalendar() {
+  const grid = document.getElementById('myday-cal-grid');
+  if (!grid) return;
+  const { year, month, days } = _mydayCal;
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const firstWeekday = (new Date(year, month, 1).getDay() + 6) % 7;
+  const today = journalToday();
+  let html = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(d => `<div class="cal-dow">${d}</div>`).join('');
+  for (let i = 0; i < firstWeekday; i++) html += '<div class="cal-cell blank"></div>';
+  for (let d = 1; d <= daysInMonth; d++) {
+    const ds = ymdLocal(year, month, d);
+    const info = days[ds];
+    const cls = ['cal-cell'];
+    let tip = '';
+    if (ds > today) cls.push('future');
+    if (info) {
+      if (info.questions && info.answered < info.questions) { cls.push('myday-open'); tip = `${info.questions - info.answered} question(s) waiting`; }
+      else if (info.questions) { cls.push('has-note'); tip = 'All answered'; }
+      else { cls.push('myday-quiet'); tip = 'Nothing to ask'; }
+    }
+    if (ds === today) cls.push('today');
+    if (ds === _mydayDate) cls.push('selected');
+    html += `<button type="button" class="${cls.join(' ')}" data-date="${ds}"${tip ? ` title="${tip}"` : ''}${ds > today ? ' disabled' : ''}>${d}<span class="cal-dot"></span></button>`;
+  }
+  grid.innerHTML = html;
+  grid.querySelectorAll('.cal-cell[data-date]:not([disabled])').forEach(cell =>
+    cell.addEventListener('click', () => openMyDay(cell.dataset.date)));
+
+  const pending = Object.entries(days).filter(([, v]) => v.questions && v.answered < v.questions)
+    .sort((a, b) => b[0].localeCompare(a[0]));
+  const list = document.getElementById('myday-pending');
+  if (list) {
+    const more = pending.length - 5;
+    list.innerHTML = pending.length ? pending.slice(0, 5).map(([ds, v]) => {
+      const label = new Date(`${ds}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+      return `<button type="button" class="myday-pending-row" data-date="${ds}"><span>${_esc(label)}</span><span class="myday-pending-count">${v.questions - v.answered} to answer</span></button>`;
+    }).join('') + (more > 0 ? `<p class="journal-hint myday-more">+ ${more} more days with questions — pick them on the calendar.</p>` : '')
+      : '<p class="journal-hint">Every day this month is answered.</p>';
+    list.querySelectorAll('.myday-pending-row').forEach(b => b.addEventListener('click', () => openMyDay(b.dataset.date)));
+  }
+}
+
+function _mydayMarkSelected() {
+  document.querySelectorAll('#myday-cal-grid .cal-cell').forEach(c =>
+    c.classList.toggle('selected', c.dataset.date === _mydayDate));
 }

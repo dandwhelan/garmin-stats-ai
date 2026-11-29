@@ -2908,3 +2908,63 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   .food-date-nav { width: 100%; }
   .food-date-nav input[type="date"] { flex: 1; }
 }
+
+/* ---- Journal → My Day (recap, moment timeline, review calendar) ---- */
+.myday-headline { font-family: var(--font-display); font-size: 1.5rem; font-weight: 700; letter-spacing: -0.03em; margin: 0 0 8px; color: var(--text); }
+.myday-lines { margin: 0 0 14px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 0.88rem; color: var(--muted); }
+.myday-lines li::before { content: "·"; margin-right: 8px; color: var(--accent); font-weight: 700; }
+.myday-progress { display: flex; align-items: center; gap: 12px; }
+.myday-progress .food-track { flex: 1; }
+.myday-progress .food-bar-foot { margin: 0; white-space: nowrap; }
+.myday-none { margin: 0; }
+.myday-timeline { position: relative; display: flex; flex-direction: column; gap: 4px; }
+.myday-timeline::before { content: ""; position: absolute; top: 14px; bottom: 14px; left: 83px; width: 2px; background: var(--border); border-radius: 1px; }
+.myday-item { position: relative; display: grid; grid-template-columns: 58px 32px minmax(0, 1fr); gap: 0 10px; align-items: start; padding: 8px 0; }
+.myday-time { font-variant-numeric: tabular-nums; font-size: 0.82rem; color: var(--muted); padding-top: 6px; text-align: right; line-height: 1.25; }
+.myday-time small { display: block; font-size: 0.7rem; }
+.myday-node { position: relative; z-index: 1; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-size: 0.95rem; background: var(--surface2); box-shadow: 0 0 0 4px var(--surface); }
+.myday-item.tone-bad .myday-node { background: var(--bad-soft); }
+.myday-item.tone-warn .myday-node { background: var(--warn-soft); }
+.myday-item.tone-good .myday-node { background: var(--good-soft); }
+.myday-body { min-width: 0; padding-top: 4px; }
+.myday-item.asked .myday-body { background: var(--surface2); border-radius: var(--radius-sm); padding: 10px 12px; margin-top: -2px; }
+.myday-item.answered .myday-body { background: color-mix(in srgb, var(--green) 8%, var(--surface2)); }
+.myday-title { margin: 0; font-size: 0.92rem; font-weight: 600; color: var(--text); }
+.myday-item:not(.asked) .myday-title { font-weight: 500; }
+.myday-detail { margin: 2px 0 0; font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+.myday-spark { display: block; width: 100%; max-width: 280px; height: 34px; margin-top: 6px; }
+.myday-spark-ref { stroke: var(--border); stroke-dasharray: 3 3; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.myday-ask { margin-top: 10px; }
+.myday-question { margin: 0 0 6px; font-size: 0.84rem; font-weight: 600; color: var(--text); }
+.myday-saved { color: var(--green); font-weight: 500; font-size: 0.78rem; margin-left: 6px; }
+.myday-error { color: var(--red); font-weight: 500; font-size: 0.78rem; }
+.myday-choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.myday-choice.active { background: var(--text); border-color: var(--text); color: var(--bg); }
+.myday-note { width: 100%; margin-top: 8px; font-size: 0.84rem; padding: 7px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+.myday-note:focus { outline: none; border-color: var(--accent); }
+.cal-cell.myday-open { background: var(--warn-soft); color: var(--text); font-weight: 600; }
+.cal-cell.myday-open .cal-dot { opacity: 1; background: var(--yellow); }
+.cal-cell.myday-quiet { color: var(--text); }
+.cal-cell.future { opacity: 0.35; cursor: default; }
+.cal-dot-legend.myday-open { background: color-mix(in srgb, var(--yellow) 55%, transparent); }
+.myday-legend { flex-wrap: wrap; gap: 4px 14px; }
+.myday-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.myday-pending { display: flex; flex-direction: column; gap: 6px; }
+.myday-pending-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); color: var(--text); font: inherit; font-size: 0.86rem; cursor: pointer; text-align: left; }
+.myday-pending-row:hover { border-color: var(--accent); }
+.myday-pending-count { font-size: 0.76rem; color: var(--yellow); font-weight: 600; }
+@media (max-width: 800px) {
+  .myday-side { order: -1; }
+  .myday-headline { font-size: 1.3rem; }
+}
+@media (max-width: 640px) {
+  .myday-item { grid-template-columns: 44px 28px minmax(0, 1fr); gap: 0 8px; }
+  .myday-node { width: 28px; height: 28px; font-size: 0.85rem; }
+  .myday-timeline::before { left: 65px; }
+  .myday-time { font-size: 0.76rem; }
+}
+.myday-more { margin: 2px 0 0; font-size: 0.76rem; }
+@media (max-width: 800px) {
+  .myday-pending .myday-pending-row:nth-child(n+4) { display: none; }
+  .myday-side h3 { margin-top: 0.5rem; }
+}
