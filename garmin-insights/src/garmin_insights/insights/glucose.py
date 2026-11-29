@@ -92,6 +92,10 @@ SUMMARY_KEYS = (
     "glucose_min_mmol", "glucose_max_mmol",
     "glucose_overnight_mmol", "glucose_fasting_mmol",
     "glucose_coverage_pct",
+    # Text, only on days without metrics: "sensor_warmup" (first 24 h of a
+    # sensor, readings exist but are excluded) or "low_coverage" — so the
+    # agent can say why there is no glucose figure instead of guessing.
+    "glucose_status",
 )
 
 
@@ -611,6 +615,10 @@ def day_metrics(day_df: pd.DataFrame, interval_min: float | None = None) -> dict
         "glucose_early_sensor": bool(day_df["early_sensor"].any()),
     }
     if coverage < MIN_DAY_COVERAGE_PCT or clean.empty:
+        if n_total and bool(day_df["early_sensor"].any()) and len(clean) < n_total / 2:
+            out["glucose_status"] = "sensor_warmup"
+        elif n_total:
+            out["glucose_status"] = "low_coverage"
         return out
     v = clean["mmol"].to_numpy()
     mean = float(v.mean())

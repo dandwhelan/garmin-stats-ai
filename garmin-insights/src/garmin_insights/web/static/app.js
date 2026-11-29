@@ -1530,6 +1530,19 @@ function renderSleepWindow(timeline) {
   });
 }
 
+// Median of the last `n` non-null values up to each index (null until the
+// first value appears). Used to steady noisy bio-impedance readings.
+function _rollingMedian(values, n) {
+  const seen = [];
+  return values.map(v => {
+    if (v != null && Number.isFinite(Number(v))) seen.push(Number(v));
+    if (!seen.length) return null;
+    const win = seen.slice(-n).sort((a, b) => a - b);
+    const mid = Math.floor(win.length / 2);
+    return win.length % 2 ? win[mid] : (win[mid - 1] + win[mid]) / 2;
+  });
+}
+
 function renderBodyComposition(records) {
   const data = records || [];
   const labels = data.map(r => r.date.slice(5));
@@ -1553,10 +1566,21 @@ function renderBodyComposition(records) {
           tension: 0.3, spanGaps: true, yAxisID: 'y',
         },
         {
-          label: 'Body fat %',
+          label: 'Body fat % (each scan)',
           data: data.map(r => r.body_fat ?? null),
+          borderColor: tc('#f87171') + '66',
+          backgroundColor: tc('#f87171'),
+          borderWidth: 1, pointRadius: 2,
+          tension: 0.3, spanGaps: true, yAxisID: 'y1',
+        },
+        {
+          // Bio-impedance body fat swings ±1-2 points with hydration and time
+          // of day, so the trend is the median of the last 3 scans.
+          label: 'Body fat % trend (median of last 3)',
+          data: _rollingMedian(data.map(r => r.body_fat ?? null), 3),
           borderColor: tc('#f87171'),
           backgroundColor: 'transparent',
+          borderWidth: 2.5, pointRadius: 0,
           tension: 0.3, spanGaps: true, yAxisID: 'y1',
         },
         {
@@ -2498,7 +2522,11 @@ function renderMealSuggestions(suggestionsData, modelData, unit) {
   const maeMmol = modelData?.rise_cv_mae_mmol ?? modelData?.cv_mae_mmol;
   const modelNote = modelData
     ? (modelData.available
-        ? `<p class="meal-subblock-meta" style="margin-top:8px">Personal response model active (n=${modelData.n_meals} meals · CV MAE ${_gluNum(maeMmol, unit)} ${escapeHtml(unit)}).</p>`
+        ? `<p class="meal-subblock-meta" style="margin-top:8px">Personal response model active (n=${modelData.n_meals} meals · CV MAE ${_gluNum(maeMmol, unit)} ${escapeHtml(unit)}` +
+          (modelData.rise_baseline_mae_mmol != null
+            ? ` vs ${_gluNum(modelData.rise_baseline_mae_mmol, unit)} for just guessing your usual rise — ${modelData.beats_baseline ? 'predictions add real information' : 'not yet better than guessing, so treat predictions loosely'}`
+            : '') +
+          `).</p>`
         : (modelData.needed
             ? `<p class="meal-subblock-meta" style="margin-top:8px">Personal response model: ${modelData.n_meals ?? 0}/${modelData.needed} clean meals logged.</p>`
             : ''))
@@ -7127,6 +7155,10 @@ function renderScanResults(result) {
     .map(([label, get, unit, dp, localOnly]) => [label, get(weight, x), unit, dp, localOnly])
     .filter(([, v]) => v != null && v !== '');
   if (!rows.length) { hideScanResults(); return; }
+  // Body water shifts through the day and bio-impedance reads it as fat
+  // change, so later-in-the-day scans aren't comparable with morning ones.
+  const timing = document.getElementById('scan-timing-note');
+  if (timing) timing.hidden = new Date().getHours() < 11;
   document.getElementById('scan-results-grid').innerHTML = rows.map(
     ([label, v, unit, dp, localOnly]) =>
       `<div class="scan-row${localOnly ? ' is-local' : ''}"><span>${label}</span>` +

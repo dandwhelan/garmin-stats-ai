@@ -389,3 +389,17 @@ def test_csv_day_keeps_metrics_when_live_data_shares_the_window(tmp_path):
     mixed = glucose.daily_metrics(db, "2026-11-10", "2026-11-14")["2026-11-11"]
     assert alone["glucose_coverage_pct"] == mixed["glucose_coverage_pct"] == 100
     assert "glucose_mean_mmol" in mixed
+
+
+def test_day_status_explains_missing_metrics(tmp_path):
+    db = str(tmp_path / "status.db")
+    t0 = datetime(2026, 11, 10, 9, 0, tzinfo=timezone.utc)
+    # A brand-new sensor: 3 h of 1-min readings, all inside the 24 h warm-up.
+    glucose.upsert_readings(db, [
+        {"time": (t0 + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+         "source": "nightscout", "mg_dl": 100.0, "sensor_id": "NEW"}
+        for i in range(180)
+    ])
+    day = glucose.daily_metrics(db, "2026-11-10", "2026-11-10")["2026-11-10"]
+    assert day["glucose_status"] == "sensor_warmup" and "glucose_mean_mmol" not in day
+    assert "glucose_status" in glucose.SUMMARY_KEYS

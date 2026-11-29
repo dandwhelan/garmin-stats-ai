@@ -20,7 +20,7 @@
       document.documentElement.dataset.themePref = pref;
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261129g" />
+  <link rel="stylesheet" href="/static/style.css?v=20261129h" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -1118,6 +1118,7 @@
           </div>
           <div class="scan-results" id="scan-results" hidden>
             <h3>Scan results <span class="info-icon" tabindex="0">i<span class="info-tooltip">Everything this weigh-in measured, from Fitdays&rsquo; own body-composition model. Rows marked <b>local only</b> have no field in Garmin Connect, so they are kept in this app&rsquo;s database and charted under Fitness &amp; Body rather than synced. All figures except weight are <b>bio-impedance estimates</b>, not lab measurements.</span></span></h3>
+            <p class="journal-hint" id="scan-timing-note" hidden>⏰ For a trend you can trust, scan first thing in the morning — after the loo, before eating or drinking. Later in the day, food and fluid can move body fat by 1–2 points on the scale, so treat this reading as approximate.</p>
             <div class="scan-results-grid" id="scan-results-grid"></div>
             <h4>Per limb <span class="scan-local-tag">local only</span></h4>
             <div class="scan-results-table" id="scan-results-limbs"></div>
@@ -1187,6 +1188,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=20261129g"></script>
+  <script src="/static/app.js?v=20261129h"></script>
 </body>
 </html>

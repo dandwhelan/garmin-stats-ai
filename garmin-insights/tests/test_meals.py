@@ -673,3 +673,55 @@ def test_late_meal_sleep_analysis(tmp_path):
     assert split["early"]["deepSleepMinutes"] > split["late"]["deepSleepMinutes"]
     assert split["early"]["glucose_overnight_mmol"] < split["late"]["glucose_overnight_mmol"]
 
+
+
+# ---------------------------------------------------------------------------
+# Improvements: food grouping, post-meal steps
+# ---------------------------------------------------------------------------
+def test_food_key_ignores_case_punctuation_filler_and_order():
+    k = meals.food_key("Skyr, kefir & granola")
+    assert k == meals.food_key("skyr with kefir and granola")
+    assert k == meals.food_key("Granola + Skyr + Kefir")
+    assert k != meals.food_key("Skyr and granola")
+    assert meals.food_key("and") == "and"  # nothing but filler → falls back
+
+
+def test_food_summary_groups_description_variants(tmp_path):
+    db = str(tmp_path / "variants.db")
+    _seed_curve(db, START, days=5, meal_hours=(12,))
+    for d, desc in ((1, "Skyr, kefir & granola"), (2, "skyr with kefir and granola"), (3, "Kefir, Skyr, Granola")):
+        _meal(db, datetime(2026, 11, 1 + d, 12, 0), desc)
+    foods = meals.analyse(db, "2026-11-02", "2026-11-04")["foods"]
+    assert len(foods) == 1 and foods[0]["servings"] == 3 and foods[0]["reliable"] is True
+
+
+def _seed_steps(db: str, rows: list[tuple[datetime, int]]):
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE IF NOT EXISTS steps_intraday (time TEXT, device TEXT, steps_count INTEGER, PRIMARY KEY (time, device))")
+    conn.executemany("INSERT INTO steps_intraday VALUES (?,?,?)",
+                     [(t.strftime("%Y-%m-%dT%H:%M:%S+00:00"), "Watch", n) for t, n in rows])
+    conn.commit()
+    conn.close()
+
+
+def test_post_meal_steps_detect_a_walk(tmp_path):
+    db = str(tmp_path / "steps.db")
+    _meal(db, datetime(2026, 11, 3, 12, 10), "Lunch")
+    _meal(db, datetime(2026, 11, 3, 19, 0), "Dinner")
+    _seed_steps(db, [
+        (datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc), 200),   # bucket the meal is in
+        (datetime(2026, 11, 3, 12, 15, tzinfo=timezone.utc), 900),
+        (datetime(2026, 11, 3, 12, 30, tzinfo=timezone.utc), 400),
+        (datetime(2026, 11, 3, 13, 15, tzinfo=timezone.utc), 5000),  # after the hour — ignored
+        (datetime(2026, 11, 3, 19, 0, tzinfo=timezone.utc), 120),
+    ])
+    by = {m["description"]: m for m in meals.analyse(db, "2026-11-03", "2026-11-03")["meals"]}
+    assert by["Lunch"]["steps_after"] == 1500 and by["Lunch"]["walked_after"] is True
+    assert by["Dinner"]["steps_after"] == 120 and by["Dinner"]["walked_after"] is False
+
+
+def test_post_meal_steps_absent_without_step_data(tmp_path):
+    db = str(tmp_path / "nosteps.db")
+    _meal(db, datetime(2026, 11, 3, 12, 0), "Lunch")
+    m = meals.analyse(db, "2026-11-03", "2026-11-03")["meals"][0]
+    assert "steps_after" not in m and "walked_after" not in m

@@ -26,6 +26,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
@@ -81,6 +82,26 @@ RELIABLE_SERVINGS = 3
 #   late_log — peak ≤10 min after the logged time, so the "baseline" already
 #              contains part of the rise and the rise is understated
 CONFOUNDING_FLAGS = frozenset({"overlap", "exercise", "late_log"})
+
+# Post-meal walking from Garmin's 15-min step buckets (no recorded activity
+# needed). Buffey 2022: even short light walks after eating blunt the rise;
+# ~1000 steps in the hour after a meal is roughly a 10-minute walk.
+_WALK_WINDOW_MIN = 60
+WALK_STEPS_THRESHOLD = 1000
+
+# Words that don't change what a meal is, so "Skyr, kefir & granola" and
+# "skyr with kefir and granola" group as one food.
+_FOOD_STOPWORDS = frozenset({"a", "an", "and", "the", "with", "of", "some", "plus", "my"})
+
+
+def food_key(description: str) -> str:
+    """Grouping key for a meal description: case, punctuation, filler words
+    and word order are ignored. Falls back to the lower-cased text when the
+    description is nothing but filler."""
+    text = str(description or "").lower().replace("&", " and ").replace("+", " plus ")
+    tokens = re.findall(r"[a-z0-9]+", text)
+    kept = sorted({t for t in tokens if t not in _FOOD_STOPWORDS})
+    return " ".join(kept) or text.strip()
 
 _trapezoid = getattr(np, "trapezoid", None) or np.trapz  # numpy<2 fallback
 
@@ -523,6 +544,49 @@ def _activity_windows(db_path: str, start: str, end: str) -> list[tuple[pd.Times
     return [(st, st + d) for st, d in zip(local, durs)]
 
 
+def _steps_series(db_path: str, start: str, end: str) -> pd.Series:
+    """Garmin 15-min step buckets as a local-naive-indexed Series (bucket start)."""
+    s = (datetime.fromisoformat(start) - timedelta(days=1)).strftime("%Y-%m-%d")
+    e = (datetime.fromisoformat(end) + timedelta(days=2)).strftime("%Y-%m-%d")
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            df = pd.read_sql_query(
+                "SELECT time, steps_count FROM steps_intraday "
+                "WHERE time >= ? AND time < ? AND steps_count IS NOT NULL",
+                conn, params=(s, e),
+            )
+        finally:
+            conn.close()
+    except Exception:
+        return pd.Series(dtype=float)
+    if df.empty:
+        return pd.Series(dtype=float)
+    ts = pd.to_datetime(df["time"], format="ISO8601", utc=True, errors="coerce")
+    ok = ts.notna()
+    if not ok.any():
+        return pd.Series(dtype=float)
+    local = glucose._to_local_naive(pd.DatetimeIndex(ts[ok]))
+    steps = pd.Series(pd.to_numeric(df.loc[ok, "steps_count"], errors="coerce").to_numpy(), index=local)
+    # Several devices can report the same bucket; keep the largest.
+    return steps.groupby(level=0).max().sort_index()
+
+
+def post_meal_steps(steps: pd.Series, t0: pd.Timestamp) -> int | None:
+    """Steps in the hour after eating, or ``None`` when there is no step data then.
+
+    Buckets are 15 min and stamped at their start, so the bucket the meal falls
+    in counts from the meal onwards.
+    """
+    if steps.empty:
+        return None
+    lo = t0.floor("15min")
+    win = steps[(steps.index >= lo) & (steps.index < t0 + pd.Timedelta(minutes=_WALK_WINDOW_MIN))]
+    if win.empty:
+        return None
+    return int(win.sum())
+
+
 def _window(curve: pd.Series, t0: pd.Timestamp, a_min: float, b_min: float) -> pd.Series:
     return curve[(curve.index >= t0 + pd.Timedelta(minutes=a_min)) &
                  (curve.index <= t0 + pd.Timedelta(minutes=b_min))]
@@ -661,6 +725,7 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
     interval = glucose._sampling_minutes(df) if has_glucose else 15.0
     activities = _activity_windows(db_path, start, end) if meals or has_glucose else []
     times = [pd.Timestamp(m["eaten_at"]) for m in meals]
+    steps = _steps_series(db_path, start, g_end) if meals else pd.Series(dtype=float)
 
     try:
         checkin_rows = checkins.get_checkins(db_path, start, g_end)
@@ -670,6 +735,10 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
 
     for i, m in enumerate(meals):
         t0 = times[i]
+        n_steps = post_meal_steps(steps, t0)
+        if n_steps is not None:
+            m["steps_after"] = n_steps
+            m["walked_after"] = n_steps >= WALK_STEPS_THRESHOLD
         # Attach nearest check-in within [90, 240] min after eating.
         best_c: tuple[float, dict[str, Any]] | None = None
         for c, ct in zip(checkin_rows, checkin_times):
@@ -778,7 +847,7 @@ def sluggishness_analysis(meals: list[dict[str, Any]]) -> dict[str, Any]:
         c = m.get("post_meal_checkin")
         if not c or c.get("energy") is None:
             continue
-        key = m["description"].strip().lower()
+        key = food_key(m["description"])
         food_groups.setdefault(key, []).append(m)
         food_names.setdefault(key, m["description"].strip())
 
@@ -829,7 +898,7 @@ def food_summary(meals: list[dict[str, Any]]) -> list[dict[str, Any]]:
         r = m.get("response")
         if not r or set(r.get("flags", [])) & CONFOUNDING_FLAGS:
             continue
-        key = m["description"].strip().lower()
+        key = food_key(m["description"])
         groups.setdefault(key, []).append(r)
         names.setdefault(key, m["description"].strip())
         if m.get("eaten_at"):

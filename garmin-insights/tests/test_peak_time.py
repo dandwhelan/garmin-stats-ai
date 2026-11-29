@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from garmin_insights.insights import glucose, overnight
+from garmin_insights.insights import glucose, overnight, peak_time
 from garmin_insights.insights.peak_time import compute_peak_time_profile
 
 
@@ -309,3 +309,24 @@ def test_real_world_monotonic_bb_decay_and_sleep_hours(tmp_path):
     assert res["peak_window"]["start_hour"] == 11
     assert res["slump_window"]["start_hour"] == 13
 
+
+
+def test_post_workout_stress_is_masked(tmp_path):
+    db = str(tmp_path / "workout.db")
+    conn = sqlite3.connect(db)
+    _create_garmin_tables(conn)
+    conn.execute("CREATE TABLE activity_summary (time TEXT, elapsed_duration REAL)")
+    conn.execute("INSERT INTO activity_summary VALUES (?, ?)", ("2026-11-03T16:00:00+00:00", 3600))
+    rows = [(f"2026-11-03T{h:02d}:{m:02d}:00+00:00", "W", 20) for h in range(9, 20) for m in (0, 30)]
+    rows = [(t, d, 70 if t.startswith("2026-11-03T17:") else v) for t, d, v in rows]  # post-walk spike
+    conn.executemany("INSERT INTO stress_intraday VALUES (?,?,?)", rows)
+    conn.commit()
+    conn.close()
+    windows = peak_time._activity_mask_windows(db, "2026-11-03", "2026-11-03")
+    masked = peak_time._load_garmin_intraday(db, "stress_intraday", "stress_level", "2026-11-03", "2026-11-03",
+                                             exclude_windows=windows)
+    raw = peak_time._load_garmin_intraday(db, "stress_intraday", "stress_level", "2026-11-03", "2026-11-03")
+    assert raw.loc[raw["hour"] == 17, "value"].iloc[0] == 70
+    # 17:00 (end of walk) and 17:30 (end + 30 min) are both masked out.
+    assert 17 not in set(masked["hour"])
+    assert set(masked["hour"]) == set(raw["hour"]) - {16, 17}
