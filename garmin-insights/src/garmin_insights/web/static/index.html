@@ -920,115 +920,192 @@
     </section>
   </main>
 
-  <!-- Chat Tab -->
+  <!-- Journal Tab (4 focused sub-tabs for desktop & mobile) -->
   <main id="tab-journal" class="tab-panel">
-    <div class="journal-layout">
-      <div class="journal-editor">
-        <h2>Daily Note</h2>
-        <p class="journal-hint">
-          Write what you actually did that day — workouts, food, alcohol, travel,
-          stress, illness, anything. The AI reads these alongside your metrics and
-          weights them heavily when explaining the day.
-        </p>
-        <label class="journal-date-label">
-          Date
-          <input type="date" id="journal-date">
-        </label>
-        <textarea id="journal-text" class="journal-text"
-          placeholder="e.g. Hard 10k run before work, two coffees, glass of wine with dinner, slept badly — noisy neighbours."></textarea>
-        <div class="journal-actions">
-          <button id="journal-save" class="primary-btn">Save note</button>
-          <button id="journal-delete" class="secondary-btn">Clear note</button>
-          <span id="journal-status" class="journal-status"></span>
-        </div>
+    <nav class="journal-subtabs" id="journal-subtabs" role="tablist" aria-label="Journal sections">
+      <button type="button" class="journal-subtab active" data-jtab="notes" role="tab" aria-selected="true">📝 Daily Note</button>
+      <button type="button" class="journal-subtab" data-jtab="experiment" role="tab" aria-selected="false">🧪 Glucose Experiment <span id="jtab-nudge-dot" class="jtab-dot" hidden></span></button>
+      <button type="button" class="journal-subtab" data-jtab="glucose" role="tab" aria-selected="false">🩸 Glucose</button>
+      <button type="button" class="journal-subtab" data-jtab="weighin" role="tab" aria-selected="false">⚖️ Weigh-in</button>
+    </nav>
 
-        <div id="checkin-nudge" class="nudge-banner" hidden>
-          <span id="checkin-nudge-text"></span>
-          <button id="checkin-nudge-btn" class="secondary-btn" type="button">Log check-in</button>
-        </div>
-
-        <div class="checkin-form" id="checkin-form">
-          <h2>Energy &amp; Focus Check-in <span class="info-icon" tabindex="0">i<span class="info-tooltip"><b>[Tier B]</b> Quick 1–5 subjective check-in — especially useful 2–3 h after a meal to link post-meal glucose dips with afternoon sluggishness (Wyatt 2021, PREDICT 2), and across the day to sharpen your personal Peak Time of Day curve.</span></span></h2>
-          <div class="meal-row">
-            <label>When <input type="datetime-local" id="checkin-time"></label>
-            <label class="meal-desc">Note (optional) <input type="text" id="checkin-note" maxlength="200" placeholder="e.g. Post-lunch dip, sharp focus after walk"></label>
-          </div>
-          <div class="checkin-sliders">
-            <label class="checkin-slider-row">
-              <span>Energy</span>
-              <input type="range" id="checkin-energy" min="1" max="5" step="1" value="3">
-              <strong id="checkin-energy-val">3 / 5</strong>
-            </label>
-            <label class="checkin-slider-row">
-              <span>Focus</span>
-              <input type="range" id="checkin-focus" min="1" max="5" step="1" value="3">
-              <strong id="checkin-focus-val">3 / 5</strong>
-            </label>
-            <label class="checkin-slider-row">
-              <span>Hunger</span>
-              <input type="range" id="checkin-hunger" min="1" max="5" step="1" value="3">
-              <strong id="checkin-hunger-val">3 / 5</strong>
-            </label>
-            <label class="checkin-slider-row">
-              <span>Mood</span>
-              <input type="range" id="checkin-mood" min="1" max="5" step="1" value="3">
-              <strong id="checkin-mood-val">3 / 5</strong>
-            </label>
-          </div>
+    <!-- Sub-tab 1: Daily Note -->
+    <section class="journal-subpanel active" id="jpanel-notes" data-jpanel="notes">
+      <div class="journal-layout">
+        <div class="journal-editor">
+          <h2>Daily Note</h2>
+          <p class="journal-hint">
+            Write what you actually did that day — workouts, food, alcohol, travel,
+            stress, illness, anything. The AI reads these alongside your metrics and
+            weights them heavily when explaining the day.
+          </p>
+          <label class="journal-date-label">
+            Date
+            <input type="date" id="journal-date">
+          </label>
+          <textarea id="journal-text" class="journal-text"
+            placeholder="e.g. Hard 10k run before work, two coffees, glass of wine with dinner, slept badly — noisy neighbours."></textarea>
           <div class="journal-actions">
-            <button id="checkin-save" class="primary-btn" type="button">Save check-in</button>
-            <span id="checkin-status" class="journal-status"></span>
+            <button id="journal-save" class="primary-btn">Save note</button>
+            <button id="journal-delete" class="secondary-btn">Clear note</button>
+            <span id="journal-status" class="journal-status"></span>
           </div>
-          <div id="checkin-list" class="meal-list"></div>
         </div>
+        <div class="journal-recent">
+          <div class="journal-calendar" id="journal-calendar">
+            <div class="cal-header">
+              <button type="button" class="cal-nav" id="cal-prev" aria-label="Previous month">‹</button>
+              <span class="cal-title" id="cal-title"></span>
+              <button type="button" class="cal-nav" id="cal-next" aria-label="Next month">›</button>
+            </div>
+            <div class="cal-grid" id="cal-grid"></div>
+            <p class="cal-legend"><span class="cal-dot-legend"></span> day with a note · click any day to view or add</p>
+          </div>
+          <h3>Recent notes</h3>
+          <div id="journal-list" class="journal-list"></div>
+        </div>
+      </div>
+    </section>
 
-        <div class="meal-form" id="meal-form">
-          <h2>Log a Meal <span class="info-icon" tabindex="0">i<span class="info-tooltip">Log what you ate and when. <b>Photo</b> asks Claude to estimate the portions and macros (check and correct them before saving). <b>Barcode</b> looks the product up on Open Food Facts (enter the grams you ate). Tap a recent meal to log it again &mdash; repeating the same meals is what makes the food ranking trustworthy, because one serving&rsquo;s glucose response varies a lot day to day.</span></span></h2>
+    <!-- Sub-tab 2: Glucose Experiment (mobile-first Meals + Energy/Focus Check-ins) -->
+    <section class="journal-subpanel" id="jpanel-experiment" data-jpanel="experiment" hidden>
+      <div id="checkin-nudge" class="nudge-banner" hidden>
+        <span id="checkin-nudge-text"></span>
+        <button id="checkin-nudge-btn" class="secondary-btn" type="button">Log check-in</button>
+      </div>
+
+      <div class="journal-exp-grid">
+        <div class="journal-card meal-form" id="meal-form">
+          <h2>Log a Meal <span class="info-icon" tabindex="0">i<span class="info-tooltip">Log what you ate and when. <b>Camera / Gallery</b> asks Gemini (or Claude) to estimate portions and macros from 1–5 photos (check and correct before saving). <b>Barcode</b> looks the product up on Open Food Facts. Tap a recent meal chip to re-log it — repeating the same meals makes the food ranking trustworthy.</span></span></h2>
           <div id="meal-staples" class="meal-staples"></div>
           <div class="meal-row">
             <label>When <input type="datetime-local" id="meal-time"></label>
             <label class="meal-desc">What <input type="text" id="meal-desc" maxlength="300" placeholder="e.g. Skyr, kefir &amp; granola — typing a quick hint before Camera/Gallery improves photo estimates"></label>
           </div>
-          <div class="weighin-grid meal-macros">
-            <label>Carbs (g) <input type="number" id="meal-carbs_g" min="0" step="1"></label>
-            <label>Sugar (g) <input type="number" id="meal-sugar_g" min="0" step="1"></label>
-            <label>Protein (g) <input type="number" id="meal-protein_g" min="0" step="1"></label>
-            <label>Fat (g) <input type="number" id="meal-fat_g" min="0" step="1"></label>
-            <label>Fibre (g) <input type="number" id="meal-fibre_g" min="0" step="0.5"></label>
-            <label>kcal <input type="number" id="meal-kcal" min="0" step="10"></label>
-          </div>
-          <label class="meal-tags">Tags <input type="text" id="meal-tags" placeholder="e.g. wholegrain, fruit"></label>
-          <div class="journal-actions meal-tools">
+          <div class="journal-actions meal-tools meal-photo-bar">
             <input type="file" id="meal-photo-camera" accept="image/*" capture="environment" hidden>
-            <button id="meal-photo-camera-btn" class="secondary-btn" type="button">📷 Camera</button>
+            <button id="meal-photo-camera-btn" class="secondary-btn meal-touch-btn" type="button">📷 Camera</button>
             <input type="file" id="meal-photo" accept="image/*" multiple hidden>
-            <button id="meal-photo-btn" class="secondary-btn" type="button">🖼️ Gallery (1–5)</button>
-            <input type="text" id="meal-barcode" inputmode="numeric" placeholder="Barcode" class="meal-small">
-            <input type="number" id="meal-grams" min="1" placeholder="grams" class="meal-small">
-            <button id="meal-barcode-btn" class="secondary-btn" type="button">Look up</button>
-            <input type="file" id="meal-barcode-photo" accept="image/*" capture="environment" hidden>
-            <button id="meal-barcode-scan" class="secondary-btn" type="button" hidden>Scan barcode</button>
+            <button id="meal-photo-btn" class="secondary-btn meal-touch-btn" type="button">🖼️ Gallery (1–5)</button>
           </div>
+          <details class="meal-drawer" id="meal-details-drawer">
+            <summary>Macros, Tags &amp; Barcode</summary>
+            <div class="weighin-grid meal-macros">
+              <label>Carbs (g) <input type="number" id="meal-carbs_g" min="0" step="1"></label>
+              <label>Sugar (g) <input type="number" id="meal-sugar_g" min="0" step="1"></label>
+              <label>Protein (g) <input type="number" id="meal-protein_g" min="0" step="1"></label>
+              <label>Fat (g) <input type="number" id="meal-fat_g" min="0" step="1"></label>
+              <label>Fibre (g) <input type="number" id="meal-fibre_g" min="0" step="0.5"></label>
+              <label>kcal <input type="number" id="meal-kcal" min="0" step="10"></label>
+            </div>
+            <label class="meal-tags">Tags <input type="text" id="meal-tags" placeholder="e.g. wholegrain, fruit"></label>
+            <div class="journal-actions meal-tools">
+              <input type="text" id="meal-barcode" inputmode="numeric" placeholder="Barcode" class="meal-small">
+              <input type="number" id="meal-grams" min="1" placeholder="grams" class="meal-small">
+              <button id="meal-barcode-btn" class="secondary-btn" type="button">Look up</button>
+              <input type="file" id="meal-barcode-photo" accept="image/*" capture="environment" hidden>
+              <button id="meal-barcode-scan" class="secondary-btn" type="button" hidden>Scan barcode</button>
+            </div>
+          </details>
           <div class="journal-actions">
-            <button id="meal-save" class="primary-btn" type="button">Save meal</button>
+            <button id="meal-save" class="primary-btn meal-touch-btn" type="button">Save meal</button>
             <button id="meal-cancel" class="secondary-btn" type="button" hidden>Cancel edit</button>
             <span id="meal-status" class="journal-status"></span>
           </div>
           <div id="meal-list" class="meal-list"></div>
         </div>
 
-        <div class="glucose-import" id="glucose-import">
-          <h2>Import Glucose <span class="info-icon" tabindex="0">i<span class="info-tooltip">For FreeStyle Libre sensors read with the LibreLink app: in LibreView (libreview.com) open <b>Glucose History &rarr; Download glucose data</b> and choose the CSV here. Re-importing an overlapping file is safe. With Juggluco or xDrip+ on the phone and <code>NIGHTSCOUT_URL</code> set, readings arrive automatically instead.</span></span></h2>
+        <div class="journal-card checkin-form" id="checkin-form">
+          <h2>Energy &amp; Focus Check-in <span class="info-icon" tabindex="0">i<span class="info-tooltip"><b>[Tier B]</b> Quick 1–5 subjective check-in — especially useful 2–3 h after a meal to link post-meal glucose dips with afternoon sluggishness (Wyatt 2021, PREDICT 2), and across the day to sharpen your personal Peak Time of Day curve.</span></span></h2>
+          <div class="meal-row">
+            <label>When <input type="datetime-local" id="checkin-time"></label>
+            <label class="meal-desc">Note (optional) <input type="text" id="checkin-note" maxlength="200" placeholder="e.g. Post-lunch dip, sharp focus after walk"></label>
+          </div>
+          <div class="checkin-sliders">
+            <div class="checkin-pill-row" data-field="energy">
+              <div class="checkin-pill-head"><span>Energy</span><strong id="checkin-energy-val">3 / 5</strong></div>
+              <input type="hidden" id="checkin-energy" value="3">
+              <div class="checkin-pills" role="group" aria-label="Energy 1 to 5">
+                <button type="button" class="checkin-pill" data-val="1">1</button>
+                <button type="button" class="checkin-pill" data-val="2">2</button>
+                <button type="button" class="checkin-pill active" data-val="3">3</button>
+                <button type="button" class="checkin-pill" data-val="4">4</button>
+                <button type="button" class="checkin-pill" data-val="5">5</button>
+              </div>
+            </div>
+            <div class="checkin-pill-row" data-field="focus">
+              <div class="checkin-pill-head"><span>Focus</span><strong id="checkin-focus-val">3 / 5</strong></div>
+              <input type="hidden" id="checkin-focus" value="3">
+              <div class="checkin-pills" role="group" aria-label="Focus 1 to 5">
+                <button type="button" class="checkin-pill" data-val="1">1</button>
+                <button type="button" class="checkin-pill" data-val="2">2</button>
+                <button type="button" class="checkin-pill active" data-val="3">3</button>
+                <button type="button" class="checkin-pill" data-val="4">4</button>
+                <button type="button" class="checkin-pill" data-val="5">5</button>
+              </div>
+            </div>
+            <div class="checkin-pill-row" data-field="hunger">
+              <div class="checkin-pill-head"><span>Hunger</span><strong id="checkin-hunger-val">3 / 5</strong></div>
+              <input type="hidden" id="checkin-hunger" value="3">
+              <div class="checkin-pills" role="group" aria-label="Hunger 1 to 5">
+                <button type="button" class="checkin-pill" data-val="1">1</button>
+                <button type="button" class="checkin-pill" data-val="2">2</button>
+                <button type="button" class="checkin-pill active" data-val="3">3</button>
+                <button type="button" class="checkin-pill" data-val="4">4</button>
+                <button type="button" class="checkin-pill" data-val="5">5</button>
+              </div>
+            </div>
+            <div class="checkin-pill-row" data-field="mood">
+              <div class="checkin-pill-head"><span>Mood</span><strong id="checkin-mood-val">3 / 5</strong></div>
+              <input type="hidden" id="checkin-mood" value="3">
+              <div class="checkin-pills" role="group" aria-label="Mood 1 to 5">
+                <button type="button" class="checkin-pill" data-val="1">1</button>
+                <button type="button" class="checkin-pill" data-val="2">2</button>
+                <button type="button" class="checkin-pill active" data-val="3">3</button>
+                <button type="button" class="checkin-pill" data-val="4">4</button>
+                <button type="button" class="checkin-pill" data-val="5">5</button>
+              </div>
+            </div>
+          </div>
+          <div class="journal-actions">
+            <button id="checkin-save" class="primary-btn meal-touch-btn" type="button">Save check-in</button>
+            <span id="checkin-status" class="journal-status"></span>
+          </div>
+          <div id="checkin-list" class="meal-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sub-tab 3: Glucose (Live status, 14-Day Sensor Planner, LibreView Import) -->
+    <section class="journal-subpanel" id="jpanel-glucose" data-jpanel="glucose" hidden>
+      <div class="journal-single-col">
+        <div class="journal-card" id="journal-glucose-live-card">
+          <div class="sensor-plan-head">
+            <h2>Live CGM Status</h2>
+            <button type="button" class="secondary-btn" id="jump-glucose-chart">View Glucose Chart →</button>
+          </div>
+          <div id="journal-glucose-live" class="glucose-stats">
+            <span class="journal-hint">No recent CGM readings in this window.</span>
+          </div>
+        </div>
+
+        <div class="journal-card sensor-plan" id="sensor-plan-panel" hidden></div>
+
+        <div class="journal-card glucose-import" id="glucose-import">
+          <h2>Import Glucose (LibreView CSV) <span class="info-icon" tabindex="0">i<span class="info-tooltip">For FreeStyle Libre sensors read with the LibreLink app: in LibreView (libreview.com) open <b>Glucose History &rarr; Download glucose data</b> and choose the CSV here. Re-importing an overlapping file is safe. With Juggluco or xDrip+ on the phone and <code>NIGHTSCOUT_URL</code> set, readings arrive automatically instead.</span></span></h2>
           <div class="journal-actions">
             <input type="file" id="glucose-file" accept=".csv,text/csv">
             <button id="glucose-import-btn" class="secondary-btn">Import CSV</button>
             <span id="glucose-import-status" class="journal-status"></span>
           </div>
         </div>
+      </div>
+    </section>
 
-        <div class="sensor-plan" id="sensor-plan-panel" hidden></div>
-
-        <div class="weighin-form" id="weighin-form">
+    <!-- Sub-tab 4: Log a Weigh-in -->
+    <section class="journal-subpanel" id="jpanel-weighin" data-jpanel="weighin" hidden>
+      <div class="journal-single-col">
+        <div class="journal-card weighin-form" id="weighin-form">
           <h2>Log a Weigh-in <span class="info-icon" tabindex="0">i<span class="info-tooltip">Uploads straight to <b>your Garmin Connect account</b> using the same login the fetcher already holds — nothing goes through a third-party service. The reading syncs back onto the dashboard after your watch next syncs (often an hour or more). Only weight is required; fill in whatever your scale shows.</span></span></h2>
           <p class="journal-hint">Press <b>Scan scale</b>, pick your scale, then stand on it barefoot and keep still until it finishes — it fills the form with Fitdays&rsquo; full body-composition figures and saves the per-limb breakdown locally. Or type in what your smart scale shows. It's sent to Garmin Connect and appears here after the next sync.</p>
           <div class="weighin-scan">
@@ -1075,25 +1152,12 @@
             <label title="Not filled by a scan: the scale reports a body-type value that tracks body fat, whereas Garmin's 1-9 rating means 9 = very muscular. Type it yourself if your other scale reports one.">Physique rating <input type="number" id="wi-physique" step="1" min="1" max="9" placeholder="5"></label>
           </div>
           <div class="journal-actions">
-            <button id="weighin-submit" class="primary-btn">Upload to Garmin</button>
+            <button id="weighin-submit" class="primary-btn meal-touch-btn">Upload to Garmin</button>
             <span id="weighin-status" class="journal-status"></span>
           </div>
         </div>
       </div>
-      <div class="journal-recent">
-        <div class="journal-calendar" id="journal-calendar">
-          <div class="cal-header">
-            <button type="button" class="cal-nav" id="cal-prev" aria-label="Previous month">‹</button>
-            <span class="cal-title" id="cal-title"></span>
-            <button type="button" class="cal-nav" id="cal-next" aria-label="Next month">›</button>
-          </div>
-          <div class="cal-grid" id="cal-grid"></div>
-          <p class="cal-legend"><span class="cal-dot-legend"></span> day with a note · click any day to view or add</p>
-        </div>
-        <h3>Recent notes</h3>
-        <div id="journal-list" class="journal-list"></div>
-      </div>
-    </div>
+    </section>
   </main>
 
   <!-- Floating chat launcher + slide-up drawer (available on every tab) -->
@@ -1141,6 +1205,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=20261129d"></script>
+  <script src="/static/app.js?v=20261129e"></script>
 </body>
 </html>

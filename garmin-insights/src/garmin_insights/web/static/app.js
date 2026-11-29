@@ -2178,6 +2178,7 @@ async function loadGlucose(start, end) {
 }
 
 function renderGlucose(data, meals = []) {
+  renderJournalGlucoseLive(data);
   const section = document.getElementById('glucose-section');
   destroyAux('glucose');
   if (!data || !data.available || !(data.series || []).length) {
@@ -2681,6 +2682,7 @@ function renderSensorPlan(plan) {
       actionsHtml + staplesHtml + phasesHtml;
     panel.querySelectorAll('.sensor-staple-chip').forEach(btn => {
       btn.addEventListener('click', () => {
+        setJournalSubtab('experiment');
         const desc = document.getElementById('meal-desc');
         if (desc) {
           desc.value = btn.dataset.name;
@@ -2705,7 +2707,73 @@ function _syncCheckinReadouts() {
     const inp = document.getElementById(`checkin-${f}`);
     const out = document.getElementById(`checkin-${f}-val`);
     if (inp && out) out.textContent = `${inp.value} / 5`;
+    const row = document.querySelector(`.checkin-pill-row[data-field="${f}"]`);
+    if (row && inp) {
+      row.querySelectorAll('.checkin-pill').forEach(b => {
+        b.classList.toggle('active', b.dataset.val === String(inp.value));
+      });
+    }
   }
+}
+
+function setJournalSubtab(tabId) {
+  const valid = ['notes', 'experiment', 'glucose', 'weighin'];
+  const id = valid.includes(tabId) ? tabId : 'notes';
+  document.querySelectorAll('#journal-subtabs .journal-subtab').forEach(btn => {
+    const on = btn.dataset.jtab === id;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('#tab-journal .journal-subpanel').forEach(panel => {
+    const on = panel.dataset.jpanel === id;
+    panel.hidden = !on;
+    panel.classList.toggle('active', on);
+  });
+  localStorage.setItem('journal-subtab', id);
+}
+
+(function initJournalSubtabs() {
+  const bar = document.getElementById('journal-subtabs');
+  if (!bar) return;
+  bar.querySelectorAll('.journal-subtab').forEach(btn => {
+    btn.addEventListener('click', () => setJournalSubtab(btn.dataset.jtab));
+  });
+  setJournalSubtab(localStorage.getItem('journal-subtab') || 'notes');
+  document.getElementById('jump-glucose-chart')?.addEventListener('click', () => {
+    document.querySelector('.tab-btn[data-tab="dashboard"]')?.click();
+    setTimeout(() => {
+      const sec = document.getElementById('glucose-section');
+      const grp = sec?.closest('.chart-group');
+      if (grp) grp.classList.remove('collapsed');
+      sec?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  });
+})();
+
+function renderJournalGlucoseLive(data) {
+  const el = document.getElementById('journal-glucose-live');
+  if (!el) return;
+  if (!data || !data.available || !(data.series || []).length) {
+    el.innerHTML = `<span class="journal-hint">No recent CGM readings in this window.</span>`;
+    return;
+  }
+  const unit = data.units || 'mmol/L';
+  const last = data.series[data.series.length - 1];
+  const lastVal = last?.v != null ? `${last.v} ${unit}` : '–';
+  const lastWhen = (data.last_reading || last?.t || '').slice(5, 16).replace('T', ' ');
+  const early = data.excluded?.early_sensor || 0;
+  const total = data.readings || 0;
+  const chips = [
+    `<div class="glucose-stat"><small>Latest</small><b>${escapeHtml(lastVal)}</b></div>`,
+    `<div class="glucose-stat"><small>Last reading</small><b>${escapeHtml(lastWhen || '–')}</b></div>`,
+    `<div class="glucose-stat"><small>Readings</small><b>${total}</b></div>`,
+  ];
+  if (early > 0 && early === total) {
+    chips.push(`<div class="glucose-stat muted"><small>Status</small><b>24h warm-up</b></div>`);
+  } else if (data.window?.tir_pct != null) {
+    chips.push(`<div class="glucose-stat"><small>In range</small><b>${data.window.tir_pct}%</b></div>`);
+  }
+  el.innerHTML = chips.join('');
 }
 
 async function loadCheckins() {
@@ -2722,12 +2790,15 @@ async function loadCheckins() {
     const data = await res.json();
     if (nudgeEl && nudgeText) {
       const n = data.nudge;
+      const dot = document.getElementById('jtab-nudge-dot');
       if (n) {
         const hrs = Math.round((Number(n.minutes_ago || 0) / 60) * 10) / 10;
         nudgeText.textContent = `You had "${n.description}" ~${hrs}h ago — how's your energy and focus right now?`;
         nudgeEl.hidden = false;
+        if (dot) dot.hidden = false;
       } else {
         nudgeEl.hidden = true;
+        if (dot) dot.hidden = true;
       }
     }
     if (!list) return;
@@ -2807,15 +2878,22 @@ async function deleteCheckin(id) {
   timeEl.value = _localNowInput();
   timeEl.addEventListener('change', loadCheckins);
   for (const f of CHECKIN_FIELDS) {
-    document.getElementById(`checkin-${f}`)?.addEventListener('input', _syncCheckinReadouts);
+    const inp = document.getElementById(`checkin-${f}`);
+    inp?.addEventListener('input', _syncCheckinReadouts);
+    document.querySelectorAll(`.checkin-pill-row[data-field="${f}"] .checkin-pill`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (inp) inp.value = btn.dataset.val;
+        _syncCheckinReadouts();
+      });
+    });
   }
   _syncCheckinReadouts();
   document.getElementById('checkin-save')?.addEventListener('click', saveCheckin);
   document.getElementById('checkin-nudge-btn')?.addEventListener('click', () => {
+    setJournalSubtab('experiment');
     timeEl.value = _localNowInput();
     const form = document.getElementById('checkin-form');
     form?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    document.getElementById('checkin-energy')?.focus();
   });
 })();
 
@@ -2850,6 +2928,8 @@ function _resetMealForm() {
     const el = document.getElementById(id); if (el) el.value = '';
   }
   document.getElementById('meal-cancel').hidden = true;
+  const drawer = document.getElementById('meal-details-drawer');
+  if (drawer) drawer.open = false;
 }
 
 async function loadMealLog() {
@@ -2909,6 +2989,8 @@ async function loadMealLog() {
         _mealEditId = meal.id;
         document.getElementById('meal-time').value = meal.eaten_at.slice(0, 16);
         _fillMealForm(meal, meal.source);
+        const drawer = document.getElementById('meal-details-drawer');
+        if (drawer) drawer.open = true;
         document.getElementById('meal-cancel').hidden = false;
         _mealStatus('Editing — save to update.');
       });
@@ -2992,6 +3074,8 @@ async function estimateMealPhotos(fileList) {
     const est = out.estimate;
     _mealEstimate = est;
     _fillMealForm(est, 'photo');
+    const drawer = document.getElementById('meal-details-drawer');
+    if (drawer) drawer.open = true;
     const items = (est.items || []).map(i => i.grams ? `${i.name} ${Math.round(i.grams)} g` : i.name).join(', ');
     _mealStatus(`Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} Check, then save.`);
   } catch (e) {

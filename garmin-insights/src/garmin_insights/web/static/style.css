@@ -2674,3 +2674,90 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .sensor-phase.current { border-color: var(--accent); background: var(--accent-soft); }
 .sensor-phase b { display: block; color: var(--text); margin-bottom: 2px; }
 .sensor-phase small { color: var(--muted); }
+
+/* ---- Journal sub-tabs & mobile-first Glucose Experiment layout ---- */
+.journal-subtabs {
+  display: flex; gap: 8px; margin-bottom: 18px;
+  overflow-x: auto; scrollbar-width: none; padding: 2px 0 4px;
+  -webkit-overflow-scrolling: touch;
+}
+.journal-subtabs::-webkit-scrollbar { display: none; }
+.journal-subtab {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  flex-shrink: 0; min-height: 40px; padding: 8px 16px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border);
+  color: var(--text); font-size: 0.86rem; font-weight: 600; cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.journal-subtab:hover { border-color: var(--accent); }
+.journal-subtab.active {
+  background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+}
+.jtab-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--yellow);
+  display: inline-block; flex-shrink: 0;
+}
+.jtab-dot[hidden] { display: none; }
+.journal-subpanel[hidden] { display: none; }
+
+.journal-card {
+  background: var(--surface); border-radius: var(--radius, 14px);
+  padding: 1.25rem;
+  box-shadow: 0 0 0 6px var(--shell), 0 0 0 7px var(--hair), var(--shadow);
+}
+.journal-card h2 { margin-top: 0; font-family: var(--font-display); letter-spacing: -0.02em; }
+.journal-card.meal-form,
+.journal-card.checkin-form,
+.journal-card.glucose-import,
+.journal-card.sensor-plan,
+.journal-card.weighin-form {
+  margin-top: 0; padding-top: 1.25rem; border-top: 0;
+}
+.journal-exp-grid {
+  display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 24px; align-items: start;
+}
+.journal-single-col {
+  display: flex; flex-direction: column; gap: 22px; max-width: 820px;
+}
+.meal-photo-bar { margin: 8px 0 10px; }
+.meal-drawer {
+  margin: 10px 0 12px; padding: 10px 12px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border);
+}
+.meal-drawer > summary {
+  cursor: pointer; font-size: 0.84rem; font-weight: 600; color: var(--muted);
+  list-style: none; display: flex; align-items: center; justify-content: space-between;
+}
+.meal-drawer > summary::-webkit-details-marker { display: none; }
+.meal-drawer > summary::after { content: "▾"; font-size: 0.9rem; }
+.meal-drawer[open] > summary::after { content: "▴"; }
+.meal-drawer[open] > summary { margin-bottom: 10px; color: var(--text); }
+
+/* Mobile-friendly 1-5 tap pills for Energy / Focus / Hunger / Mood */
+.checkin-pill-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.checkin-pill-head { display: flex; justify-content: space-between; font-size: 0.84rem; color: var(--muted); }
+.checkin-pill-head strong { color: var(--text); }
+.checkin-pills { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.checkin-pill {
+  min-height: 42px; border-radius: var(--radius-sm);
+  background: var(--surface2); border: 1px solid var(--border);
+  color: var(--text); font-size: 0.95rem; font-weight: 700; cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.checkin-pill:hover { border-color: var(--accent); }
+.checkin-pill.active {
+  background: var(--accent); border-color: var(--accent); color: var(--on-accent);
+}
+
+@media (max-width: 860px) {
+  .journal-exp-grid { grid-template-columns: 1fr; gap: 18px; }
+}
+@media (max-width: 640px) {
+  #tab-journal, #tab-entities { padding: 16px 12px 96px; }
+  .journal-card, .journal-editor, .journal-recent { padding: 1rem; }
+  .meal-touch-btn { min-height: 44px; padding: 10px 16px; flex: 1 1 auto; }
+  .meal-row { flex-direction: column; }
+  .meal-row label { width: 100%; }
+  .meal-row input { width: 100%; }
+}
