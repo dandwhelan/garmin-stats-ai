@@ -85,3 +85,14 @@ def test_nutrition_api(api_client, sample_settings):
     assert len(data["plants"]["weeks"]) == 8
     assert "items" not in data["plants"]["weeks"][0]
     assert api_client.get("/api/nutrition?user=default&date=nope").status_code == 400
+
+
+def test_every_plant_has_a_chinese_name():
+    import re
+    from pathlib import Path
+
+    js = (Path(nutrition.__file__).parent.parent / "web" / "static" / "i18n.js").read_text(encoding="utf-8")
+    keys = set(re.findall(r"'((?:[^'\\]|\\.)*)'\s*:", js))
+    missing = [name for name, _, _ in nutrition._PLANTS if name not in keys]
+    missing += [label for label in nutrition.CATEGORY_LABELS.values() if label not in keys]
+    assert not missing, missing
