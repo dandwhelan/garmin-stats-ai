@@ -649,7 +649,7 @@ async def health_check(user: str = Query(default="default")):
             "user": _resolve_user_identity(bundle.agent._settings),
             "database": repo_health,
             "last_sync": _last_sync_iso(bundle.agent._settings.sqlite_db_path),
-            "model": bundle.agent._settings.claude_model,
+            "model": getattr(bundle.agent._settings, "active_model", bundle.agent._settings.claude_model),
             "sessions": _sessions.stats() if _sessions else {},
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
@@ -1265,7 +1265,7 @@ async def meals_estimate(req: MealEstimateRequest):
     gemini_key = (getattr(settings, "gemini_api_key", "") or "").strip()
     loop = asyncio.get_event_loop()
     if gemini_key:
-        gemini_model = getattr(settings, "gemini_model", "gemini-2.5-flash") or "gemini-2.5-flash"
+        gemini_model = getattr(settings, "gemini_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
         try:
             est = await loop.run_in_executor(
                 None, meals.estimate_from_photos_gemini, gemini_key, gemini_model, imgs, req.note,

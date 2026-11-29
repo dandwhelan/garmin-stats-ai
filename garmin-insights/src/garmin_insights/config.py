@@ -58,13 +58,18 @@ class Settings(BaseSettings):
     # by settings_for_user() to resolve the right display name / email / sex.
     users_dir: str = "users"
 
+    # AI provider: "auto" (uses Gemini when GEMINI_API_KEY is set, else Anthropic),
+    # "gemini", or "anthropic".
+    ai_provider: str = "auto"
+
     # Claude / Anthropic
     anthropic_api_key: str = ""
     claude_model: str = "claude-sonnet-5"
 
-    # Gemini (optional — used for meal photo estimates when set)
+    # Gemini (used for meal photo estimates + AI chat/scans when GEMINI_API_KEY is set)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_chat_model: str = ""  # optional override for chat/scans; defaults to gemini_model
     # Reasoning depth / cost lever for adaptive-thinking models: one of
     # low | medium | high | xhigh | max. Lower effort = fewer thinking/output
     # tokens = lower cost (output tokens are the pricey side), at the cost of
@@ -100,6 +105,23 @@ class Settings(BaseSettings):
     def normalised_glucose_units(self) -> str:
         """Normalised glucose unit preference: ``'mgdl'`` or ``'mmol'``."""
         return "mgdl" if (self.glucose_units or "").strip().lower() in ("mgdl", "mg/dl") else "mmol"
+
+    @property
+    def active_provider(self) -> str:
+        """Resolved chat/scan AI provider: ``'gemini'`` or ``'anthropic'``."""
+        p = (self.ai_provider or "auto").strip().lower()
+        if p == "gemini":
+            return "gemini"
+        if p == "anthropic":
+            return "anthropic"
+        return "gemini" if (self.gemini_api_key or "").strip() else "anthropic"
+
+    @property
+    def active_model(self) -> str:
+        """Model ID currently active for chat & scans."""
+        if self.active_provider == "gemini":
+            return (self.gemini_chat_model or self.gemini_model or "gemini-3.5-flash-lite").strip()
+        return self.claude_model
 
     @property
     def scan_time_list(self) -> list[str]:
@@ -195,10 +217,14 @@ class Settings(BaseSettings):
             updates["birth_date"] = per_user["BIRTH_DATE"]
         if per_user.get("GLUCOSE_UNITS"):
             updates["glucose_units"] = per_user["GLUCOSE_UNITS"]
+        if per_user.get("AI_PROVIDER"):
+            updates["ai_provider"] = per_user["AI_PROVIDER"]
         if per_user.get("GEMINI_API_KEY"):
             updates["gemini_api_key"] = per_user["GEMINI_API_KEY"]
         if per_user.get("GEMINI_MODEL"):
             updates["gemini_model"] = per_user["GEMINI_MODEL"]
+        if per_user.get("GEMINI_CHAT_MODEL"):
+            updates["gemini_chat_model"] = per_user["GEMINI_CHAT_MODEL"]
         return self.model_copy(update=updates)
 
 
