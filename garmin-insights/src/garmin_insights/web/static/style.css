@@ -2553,7 +2553,9 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-tags { margin: 8px 0; }
 .meal-small { width: 120px; }
 .meal-macros { margin-top: 4px; }
-.meal-staples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.meal-staples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+.meal-quick-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--muted); cursor: pointer; margin-right: 4px; user-select: none; }
+.meal-quick-toggle input { accent-color: var(--accent, var(--green)); margin: 0; }
 .meal-chip { border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 0.78rem; cursor: pointer; }
 .meal-chip small { color: var(--muted); margin-left: 4px; }
 .meal-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }

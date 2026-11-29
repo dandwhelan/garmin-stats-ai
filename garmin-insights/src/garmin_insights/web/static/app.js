@@ -2864,14 +2864,35 @@ async function loadMealLog() {
     const data = await res.json();
     const staples = document.getElementById('meal-staples');
     const stapleRows = data.staples || [];
+    const quickSaveOn = localStorage.getItem('meal-quick-save') === '1';
     staples.innerHTML = stapleRows.length
       ? `<small class="journal-hint" style="margin:auto 4px auto 0">Quick re-log:</small>` +
+        `<label class="meal-quick-toggle" title="When ticked, tapping a meal chip logs it right now in one tap">` +
+          `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
+        `</label>` +
         stapleRows.map((s, i) =>
           `<button type="button" class="meal-chip" data-i="${i}">${escapeHtml(s.description)}<small>${s.n}×</small></button>`).join('')
       : '';
+    const quickToggle = document.getElementById('meal-quick-save');
+    if (quickToggle) {
+      quickToggle.addEventListener('change', () => {
+        localStorage.setItem('meal-quick-save', quickToggle.checked ? '1' : '0');
+      });
+    }
     staples.querySelectorAll('.meal-chip').forEach(btn => btn.addEventListener('click', () => {
-      _fillMealForm(data.staples[+btn.dataset.i], 'repeat');
-      _mealStatus('Filled from a recent meal — check the time and save.');
+      const staple = stapleRows[+btn.dataset.i];
+      if (!staple) return;
+      _mealEditId = null;
+      const cancelBtn = document.getElementById('meal-cancel');
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (document.getElementById('meal-quick-save')?.checked) {
+        document.getElementById('meal-time').value = _localNowInput();
+        _fillMealForm(staple, 'repeat');
+        saveMeal();
+      } else {
+        _fillMealForm(staple, 'repeat');
+        _mealStatus('Filled from a recent meal — check the time and save.');
+      }
     }));
     const mealUnit = data.units || 'mmol/L';
     list.innerHTML = (data.meals || []).length
