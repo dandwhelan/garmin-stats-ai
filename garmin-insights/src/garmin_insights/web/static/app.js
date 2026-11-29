@@ -176,6 +176,10 @@ async function initUserPicker() {
     }
     checkHealth();
     loadDashboard();
+    // The Journal panels (notes, calendar, My Day, Food) hold per-user data
+    // and only reload when their tab opens — refresh them for the new user.
+    if (typeof _mydayCal !== 'undefined') { _mydayCal.year = null; _mydayData = null; }
+    if (document.getElementById('tab-journal')?.classList.contains('active')) ensureJournalTab();
   });
 }
 
@@ -7914,12 +7918,13 @@ async function loadFood() {
   if (!el) return;
   const day = el.value || journalToday();
   _foodDate = day;
+  const user = activeUser;
   document.getElementById('food-next').disabled = day >= journalToday();
   try {
     const res = await fetch(withUser(`/api/nutrition?date=${day}`), { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    if (_foodDate !== day) return;
+    if (_foodDate !== day || user !== activeUser) return;
     renderFood(data);
   } catch (e) {
     document.getElementById('food-kcal').innerHTML = `<span class="journal-hint">Could not load food (${_esc(e.message)}).</span>`;
@@ -8035,6 +8040,7 @@ let _mydayInit = false;
 let _mydayDate = null;
 let _mydayData = null;
 let _mydayCal = { year: null, month: null, days: {} };
+const _mydayCalSeen = {}; // `${user}|YYYY-MM` → days, for instant repaints
 
 function _mydayShift(days) {
   const el = document.getElementById('myday-date');
@@ -8086,11 +8092,12 @@ async function openMyDay(day) {
   } else {
     _mydayMarkSelected();
   }
+  const user = activeUser;
   try {
     const res = await fetch(withUser(`/api/day-review?date=${day}`), { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    if (_mydayDate !== day) return;
+    if (_mydayDate !== day || user !== activeUser) return;
     _mydayData = data;
     renderMyDay();
   } catch (e) {
@@ -8269,15 +8276,18 @@ async function renderMyDayCalendar() {
   const { year, month } = _mydayCal;
   const title = document.getElementById('myday-cal-title');
   if (title) title.textContent = `${_CAL_MONTHS[month]} ${year}`;
-  _mydayCal.days = {};
-  _mydayPaintCalendar();
   const key = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const user = activeUser;
+  // Paint the last copy of this month at once, then refresh it quietly.
+  _mydayCal.days = { ...(_mydayCalSeen[`${user}|${key}`] || {}) };
+  _mydayPaintCalendar();
   try {
     const res = await fetch(withUser(`/api/day-review/calendar?month=${key}`), { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    if (_mydayCal.year !== year || _mydayCal.month !== month) return;
+    if (_mydayCal.year !== year || _mydayCal.month !== month || user !== activeUser) return;
     _mydayCal.days = data.days || {};
+    _mydayCalSeen[`${user}|${key}`] = data.days || {};
     if (_mydayData && _mydayData.recap && _mydayCal.days[_mydayData.date]) {
       Object.assign(_mydayCal.days[_mydayData.date], { questions: _mydayData.recap.questions, answered: _mydayData.recap.answered });
     }
