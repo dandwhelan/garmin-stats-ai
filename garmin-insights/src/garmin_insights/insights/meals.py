@@ -213,8 +213,8 @@ def daily_meal_metrics(db_path: str, start: str, end: str) -> dict[str, dict[str
     return out
 
 
-def recent_staples(db_path: str, limit: int = 8, days: int = 60) -> list[dict[str, Any]]:
-    """Most-logged meals of the last ``days`` — one-tap re-log chips.
+def recent_staples(db_path: str, limit: int = 10, days: int = 365) -> list[dict[str, Any]]:
+    """Most-logged meals of the last ``days`` — one-tap re-log chips (top 10).
 
     Uses the latest macros for each description (case-insensitive).
     """
@@ -364,7 +364,7 @@ _GEMINI_ESTIMATE_SCHEMA = {
         "confidence": {"type": "STRING", "enum": ["low", "medium", "high"]},
         "notes": {"type": "STRING"},
     },
-    "required": ["description", "carbs_g", "protein_g", "fat_g", "kcal", "confidence"],
+    "required": ["description", "items", "carbs_g", "protein_g", "fat_g", "kcal", "confidence", "notes"],
 }
 
 

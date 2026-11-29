@@ -2863,8 +2863,12 @@ async function loadMealLog() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const staples = document.getElementById('meal-staples');
-    staples.innerHTML = (data.staples || []).map((s, i) =>
-      `<button type="button" class="meal-chip" data-i="${i}">${escapeHtml(s.description)}<small>${s.n}×</small></button>`).join('');
+    const stapleRows = data.staples || [];
+    staples.innerHTML = stapleRows.length
+      ? `<small class="journal-hint" style="margin:auto 4px auto 0">Quick re-log:</small>` +
+        stapleRows.map((s, i) =>
+          `<button type="button" class="meal-chip" data-i="${i}">${escapeHtml(s.description)}<small>${s.n}×</small></button>`).join('')
+      : '';
     staples.querySelectorAll('.meal-chip').forEach(btn => btn.addEventListener('click', () => {
       _fillMealForm(data.staples[+btn.dataset.i], 'repeat');
       _mealStatus('Filled from a recent meal — check the time and save.');
