@@ -20,7 +20,7 @@
       document.documentElement.dataset.themePref = pref;
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261129f" />
+  <link rel="stylesheet" href="/static/style.css?v=20261129g" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -1065,6 +1065,10 @@
           <div id="journal-glucose-live" class="glucose-stats">
             <span class="journal-hint">No recent CGM readings in this window.</span>
           </div>
+          <p class="journal-glucose-chart-caption" id="journal-glucose-chart-caption" hidden>Last 24 hours · ▼ meals · shaded band = tight range</p>
+          <div class="chart-container journal-glucose-chart" id="journal-glucose-chart-wrap" hidden>
+            <canvas id="journal-glucose-chart"></canvas>
+          </div>
         </div>
 
         <div class="journal-card sensor-plan" id="sensor-plan-panel" hidden></div>
@@ -1100,6 +1104,10 @@
               </label>
               <span id="weighin-scan-status" class="journal-status"></span>
             </div>
+            <div class="journal-actions">
+              <button id="weighin-submit" class="primary-btn meal-touch-btn">Upload to Garmin</button>
+              <span id="weighin-status" class="journal-status"></span>
+            </div>
             <div class="weighin-debug" id="weighin-debug" hidden>
               <p class="journal-hint">At least three Lefu FFB0 firmware layouts are known and this unit isn't confirmed yet. If the decoded numbers look wrong, scan again with this on, then copy the log and paste it back so a new variant can be added.</p>
               <pre id="weighin-debug-log" class="weighin-debug-log"></pre>
@@ -1128,10 +1136,6 @@
             <label>Metabolic age <input type="number" id="wi-metabolic" step="0.1" min="10" max="100" placeholder="32"></label>
             <label>BMR (kcal) <input type="number" id="wi-bmr" step="1" min="500" max="6000" placeholder="1750"></label>
             <label title="Not filled by a scan: the scale reports a body-type value that tracks body fat, whereas Garmin's 1-9 rating means 9 = very muscular. Type it yourself if your other scale reports one.">Physique rating <input type="number" id="wi-physique" step="1" min="1" max="9" placeholder="5"></label>
-          </div>
-          <div class="journal-actions">
-            <button id="weighin-submit" class="primary-btn meal-touch-btn">Upload to Garmin</button>
-            <span id="weighin-status" class="journal-status"></span>
           </div>
         </div>
       </div>
@@ -1183,6 +1187,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=20261129f"></script>
+  <script src="/static/app.js?v=20261129g"></script>
 </body>
 </html>

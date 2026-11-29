@@ -2177,20 +2177,17 @@ async function loadGlucose(start, end) {
   }
 }
 
-function renderGlucose(data, meals = []) {
-  renderJournalGlucoseLive(data);
-  const section = document.getElementById('glucose-section');
-  destroyAux('glucose');
-  if (!data || !data.available || !(data.series || []).length) {
-    section.style.display = 'none';
-    return;
-  }
-  section.style.display = '';
+function _glucoseRange(data) {
   const unit = data.units || 'mmol/L';
   const isMgdl = unit === 'mg/dL';
   const [lo, hi] = data.tight_range || data.tight_range_mmol || (isMgdl ? [70, 140] : [3.9, 7.8]);
-  const pts = data.series;
-  const labels = pts.map(p => p.t.slice(5, 16).replace('T', ' '));
+  return { unit, isMgdl, lo, hi };
+}
+
+// Shared Chart.js config for the dashboard Glucose (CGM) chart and the
+// compact last-24h chart on the Journal → Glucose sub-tab.
+function _glucoseChartConfig(pts, meals, { unit, isMgdl, lo, hi }, compact = false) {
+  const labels = pts.map(p => compact ? p.t.slice(11, 16) : p.t.slice(5, 16).replace('T', ' '));
   const clean = pts.map(p => (p.f ? null : p.v));
   const flagged = pts.map(p => (p.f ? p.v : null));
   // Meal markers: each meal sits on the first chart point at/after it.
@@ -2198,32 +2195,14 @@ function renderGlucose(data, meals = []) {
   const mealName = labels.map(() => '');
   const markerOffset = isMgdl ? 12 : 0.6;
   const maxClean = Math.max(hi, ...clean.filter(v => v != null));
+  const firstT = pts.length ? pts[0].t.slice(0, 16) : '';
   for (const m of meals) {
     const key = (m.eaten_at || '').slice(0, 16);
+    if (key < firstT) continue;
     const i = pts.findIndex(p => p.t >= key);
     if (i >= 0) { mealAt[i] = maxClean + markerOffset; mealName[i] = m.description; }
   }
-
-  const stats = document.getElementById('glucose-stats');
-  if (stats) {
-    const w = data.window || {};
-    const ex = data.excluded || {};
-    const meanVal = w.display_mean ?? (isMgdl ? w.mean_mgdl : w.mean_mmol) ?? w.mean_mmol;
-    const chip = (label, val, u = '') =>
-      val == null ? '' : `<span class="glucose-stat"><small>${escapeHtml(label)}</small><b>${escapeHtml(String(val))}${escapeHtml(u)}</b></span>`;
-    stats.innerHTML =
-      chip('Mean', meanVal, ` ${unit}`) +
-      chip(`In ${lo}–${hi}`, w.tir_pct, '%') +
-      chip('Variability (CV)', w.cv_pct, '%') +
-      chip('Sensors', data.sensors) +
-      ((ex.early_sensor || ex.compression_low)
-        ? `<span class="glucose-stat muted"><small>Excluded</small><b>${ex.early_sensor || 0} early · ${ex.compression_low || 0} compression</b></span>`
-        : '');
-  }
-
-  const ctx = document.getElementById('glucose-chart');
-  if (!ctx) return;
-  auxCharts.glucose = new Chart(ctx, {
+  return {
     type: 'line',
     data: {
       labels,
@@ -2233,14 +2212,14 @@ function renderGlucose(data, meals = []) {
           data: clean,
           borderColor: tc('#22d3ee'),
           backgroundColor: 'transparent',
-          borderWidth: 1.5, pointRadius: 0, tension: 0.2, spanGaps: false,
+          borderWidth: compact ? 2 : 1.5, pointRadius: 0, tension: 0.2, spanGaps: false,
         },
         {
           label: 'Excluded (early sensor / compression)',
           data: flagged,
           borderColor: tc('#8892a4'),
           backgroundColor: tc('#8892a4'),
-          borderWidth: 1, borderDash: [3, 3], pointRadius: 2, pointHoverRadius: 4, tension: 0.2, spanGaps: false,
+          borderWidth: 1, borderDash: [3, 3], pointRadius: compact ? 0 : 2, pointHoverRadius: 4, tension: 0.2, spanGaps: false,
         },
         {
           label: 'Meals',
@@ -2270,11 +2249,11 @@ function renderGlucose(data, meals = []) {
       maintainAspectRatio: false,
       interaction: { mode: 'index', intersect: false },
       scales: {
-        x: commonScales().x,
+        x: compact ? { ...commonScales().x, ticks: { ...(commonScales().x?.ticks || {}), maxTicksLimit: 6, maxRotation: 0 } } : commonScales().x,
         y: { ...commonScales(unit).y, suggestedMin: isMgdl ? 54 : 3, suggestedMax: isMgdl ? 180 : 10 },
       },
       plugins: commonPlugins({
-        legend: {
+        legend: compact ? { display: false } : {
           labels: {
             color: tc('#8892a4'), boxWidth: 12, padding: 10,
             filter: item => !item.text.startsWith('_'),
@@ -2291,7 +2270,41 @@ function renderGlucose(data, meals = []) {
         },
       }),
     },
-  });
+  };
+}
+
+function renderGlucose(data, meals = []) {
+  renderJournalGlucoseLive(data, meals);
+  const section = document.getElementById('glucose-section');
+  destroyAux('glucose');
+  if (!data || !data.available || !(data.series || []).length) {
+    section.style.display = 'none';
+    return;
+  }
+  section.style.display = '';
+  const range = _glucoseRange(data);
+  const { unit, isMgdl, lo, hi } = range;
+
+  const stats = document.getElementById('glucose-stats');
+  if (stats) {
+    const w = data.window || {};
+    const ex = data.excluded || {};
+    const meanVal = w.display_mean ?? (isMgdl ? w.mean_mgdl : w.mean_mmol) ?? w.mean_mmol;
+    const chip = (label, val, u = '') =>
+      val == null ? '' : `<span class="glucose-stat"><small>${escapeHtml(label)}</small><b>${escapeHtml(String(val))}${escapeHtml(u)}</b></span>`;
+    stats.innerHTML =
+      chip('Mean', meanVal, ` ${unit}`) +
+      chip(`In ${lo}–${hi}`, w.tir_pct, '%') +
+      chip('Variability (CV)', w.cv_pct, '%') +
+      chip('Sensors', data.sensors) +
+      ((ex.early_sensor || ex.compression_low)
+        ? `<span class="glucose-stat muted"><small>Excluded</small><b>${ex.early_sensor || 0} early · ${ex.compression_low || 0} compression</b></span>`
+        : '');
+  }
+
+  const ctx = document.getElementById('glucose-chart');
+  if (!ctx) return;
+  auxCharts.glucose = new Chart(ctx, _glucoseChartConfig(data.series, meals, range));
 }
 
 // ---- Meal responses (dashboard) ----
@@ -2750,9 +2763,10 @@ function setJournalSubtab(tabId) {
   });
 })();
 
-function renderJournalGlucoseLive(data) {
+function renderJournalGlucoseLive(data, meals = []) {
   const el = document.getElementById('journal-glucose-live');
   if (!el) return;
+  renderJournalGlucoseChart(data, meals);
   if (!data || !data.available || !(data.series || []).length) {
     el.innerHTML = `<span class="journal-hint">No recent CGM readings in this window.</span>`;
     return;
@@ -2774,6 +2788,32 @@ function renderJournalGlucoseLive(data) {
     chips.push(`<div class="glucose-stat"><small>In range</small><b>${data.window.tir_pct}%</b></div>`);
   }
   el.innerHTML = chips.join('');
+}
+
+// Compact last-24h CGM chart shown by default on Journal → Glucose, so the
+// sub-tab has something to look at beyond the stat chips.
+function renderJournalGlucoseChart(data, meals = []) {
+  const wrap = document.getElementById('journal-glucose-chart-wrap');
+  const caption = document.getElementById('journal-glucose-chart-caption');
+  const canvas = document.getElementById('journal-glucose-chart');
+  destroyAux('journalGlucose');
+  const series = data?.available ? (data.series || []) : [];
+  if (!wrap || !canvas || !series.length) {
+    if (wrap) wrap.hidden = true;
+    if (caption) caption.hidden = true;
+    return;
+  }
+  // Window: 24 h back from the newest reading (timestamps are local ISO strings).
+  const lastT = series[series.length - 1].t;
+  const lastMs = Date.parse(lastT.slice(0, 19));
+  const cutoff = new Date(lastMs - 24 * 3600 * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  const cutoffKey = `${cutoff.getFullYear()}-${pad(cutoff.getMonth() + 1)}-${pad(cutoff.getDate())}T${pad(cutoff.getHours())}:${pad(cutoff.getMinutes())}`;
+  const pts = Number.isFinite(lastMs) ? series.filter(p => p.t.slice(0, 16) >= cutoffKey) : series;
+  if (!pts.length) { wrap.hidden = true; if (caption) caption.hidden = true; return; }
+  wrap.hidden = false;
+  if (caption) caption.hidden = false;
+  auxCharts.journalGlucose = new Chart(canvas, _glucoseChartConfig(pts, meals, _glucoseRange(data), true));
 }
 
 async function loadCheckins() {

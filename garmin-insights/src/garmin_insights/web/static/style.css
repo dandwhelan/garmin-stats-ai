@@ -2769,6 +2769,11 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 }
 .checkin-slider-row strong { text-align: right; font-variant-numeric: tabular-nums; }
 
+.journal-glucose-chart { height: 220px; margin-top: 12px; }
+.journal-glucose-chart[hidden] { display: none; }
+.journal-glucose-chart-caption { margin: 10px 0 0; font-size: 0.78rem; color: var(--muted); }
+.journal-glucose-chart-caption[hidden] { display: none; }
+
 @media (max-width: 860px) {
   .journal-exp-grid { grid-template-columns: 1fr; gap: 24px; }
 }
@@ -2778,6 +2783,9 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   .journal-card, .journal-editor, .journal-recent { padding: 1rem; }
   .meal-touch-btn { min-height: 44px; padding: 10px 16px; flex: 1 1 auto; }
   .meal-row { flex-direction: column; }
-  .meal-row label { width: 100%; }
+  /* flex: none — in a column the desktop 240px flex-basis becomes height,
+     which left a big empty gap under the What / Note inputs. */
+  .meal-row label, .meal-row .meal-desc { width: 100%; flex: none; }
+  .glucose-import .journal-actions { flex-wrap: wrap; }
   .meal-row input { width: 100%; }
 }
