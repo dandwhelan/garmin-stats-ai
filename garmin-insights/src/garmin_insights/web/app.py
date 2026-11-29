@@ -167,10 +167,16 @@ class MealRequest(BaseModel):
     estimate: dict | None = None
 
 
-class MealEstimateRequest(BaseModel):
-    user: str = "default"
+class MealImage(BaseModel):
     image_b64: str
     media_type: str = "image/jpeg"
+
+
+class MealEstimateRequest(BaseModel):
+    user: str = "default"
+    image_b64: str | None = None
+    media_type: str = "image/jpeg"
+    images: list[MealImage] | None = None
     note: str = ""
 
 
@@ -1248,13 +1254,23 @@ async def meals_estimate(req: MealEstimateRequest):
             raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY is not set")
         import anthropic
         client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
-    if len(req.image_b64) > meals.MAX_IMAGE_BYTES * 4 // 3 + 8:
-        raise HTTPException(status_code=413, detail="Image larger than 5 MB")
+    if req.images:
+        imgs = [(im.image_b64, im.media_type) for im in req.images]
+    elif req.image_b64:
+        imgs = [(req.image_b64, req.media_type)]
+    else:
+        raise HTTPException(status_code=400, detail="At least one image is required")
+    if len(imgs) > meals.MAX_PHOTOS:
+        raise HTTPException(status_code=400, detail=f"At most {meals.MAX_PHOTOS} photos allowed")
+    max_b64 = meals.MAX_IMAGE_BYTES * 4 // 3 + 8
+    for img_b64, _ in imgs:
+        if len(img_b64) > max_b64:
+            raise HTTPException(status_code=413, detail="Image larger than 5 MB")
     loop = asyncio.get_event_loop()
     try:
         est = await loop.run_in_executor(
-            None, meals.estimate_from_photo, client, settings.claude_model,
-            req.image_b64, req.media_type, req.note,
+            None, meals.estimate_from_photos, client, settings.claude_model,
+            imgs, req.note,
         )
     except ValueError as ex:
         raise HTTPException(status_code=400, detail=str(ex))

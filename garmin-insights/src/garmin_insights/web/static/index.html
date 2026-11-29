@@ -999,8 +999,8 @@
           </div>
           <label class="meal-tags">Tags <input type="text" id="meal-tags" placeholder="e.g. wholegrain, fruit"></label>
           <div class="journal-actions meal-tools">
-            <input type="file" id="meal-photo" accept="image/*" capture="environment" hidden>
-            <button id="meal-photo-btn" class="secondary-btn" type="button">📷 Photo estimate</button>
+            <input type="file" id="meal-photo" accept="image/*" multiple hidden>
+            <button id="meal-photo-btn" class="secondary-btn" type="button">📷 Photo estimate (1–5)</button>
             <input type="text" id="meal-barcode" inputmode="numeric" placeholder="Barcode" class="meal-small">
             <input type="number" id="meal-grams" min="1" placeholder="grams" class="meal-small">
             <button id="meal-barcode-btn" class="secondary-btn" type="button">Look up</button>
@@ -1139,6 +1139,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=20261127a"></script>
+  <script src="/static/app.js?v=20261129a"></script>
 </body>
 </html>

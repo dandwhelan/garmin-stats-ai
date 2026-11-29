@@ -326,25 +326,45 @@ _ESTIMATE_PROMPT = (
     "Prefer typical UK portions when unsure and say what you were unsure of."
 )
 
+_ESTIMATE_MULTI_NOTE = (
+    "\n\nMultiple photos are attached for this single meal (e.g. different angles, "
+    "courses, drinks, or nutrition labels). Combine all items across the photos "
+    "without double-counting items shown from more than one angle, and prefer exact "
+    "values from any nutrition label shown."
+)
+
 _MEDIA_TYPES = ("image/jpeg", "image/png", "image/webp", "image/gif")
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_PHOTOS = 5
 
 
-def estimate_from_photo(client: Any, model: str, image_b64: str, media_type: str,
-                        note: str = "") -> dict[str, Any]:
-    """Ask Claude for a structured macro estimate of a meal photo."""
-    if media_type not in _MEDIA_TYPES:
-        raise ValueError(f"unsupported image type {media_type!r}")
-    try:
-        raw = base64.b64decode(image_b64, validate=True)
-    except Exception:
-        raise ValueError("image is not valid base64") from None
-    if len(raw) > MAX_IMAGE_BYTES:
-        raise ValueError("image is larger than 5 MB")
-    content: list[dict[str, Any]] = [
-        {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
-        {"type": "text", "text": _ESTIMATE_PROMPT + (f"\n\nThe user adds: {note.strip()[:500]}" if note.strip() else "")},
-    ]
+def estimate_from_photos(client: Any, model: str, images: list[tuple[str, str]],
+                         note: str = "") -> dict[str, Any]:
+    """Ask Claude for a structured macro estimate from 1..MAX_PHOTOS meal photos."""
+    if not images:
+        raise ValueError("at least one image is required")
+    if len(images) > MAX_PHOTOS:
+        raise ValueError(f"at most {MAX_PHOTOS} images are allowed")
+    content: list[dict[str, Any]] = []
+    for image_b64, media_type in images:
+        if media_type not in _MEDIA_TYPES:
+            raise ValueError(f"unsupported image type {media_type!r}")
+        try:
+            raw = base64.b64decode(image_b64, validate=True)
+        except Exception:
+            raise ValueError("image is not valid base64") from None
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise ValueError("image is larger than 5 MB")
+        content.append({
+            "type": "image",
+            "source": {"type": "base64", "media_type": media_type, "data": image_b64},
+        })
+    prompt = _ESTIMATE_PROMPT
+    if len(images) > 1:
+        prompt += _ESTIMATE_MULTI_NOTE
+    if note.strip():
+        prompt += f"\n\nThe user adds: {note.strip()[:500]}"
+    content.append({"type": "text", "text": prompt})
     response = client.messages.create(
         model=model,
         max_tokens=1500,
@@ -361,6 +381,12 @@ def estimate_from_photo(client: Any, model: str, image_b64: str, media_type: str
             est["tags"] = [str(t).lower() for t in est.get("tags") or []][:8]
             return est
     raise RuntimeError("model returned no estimate")
+
+
+def estimate_from_photo(client: Any, model: str, image_b64: str, media_type: str,
+                        note: str = "") -> dict[str, Any]:
+    """Ask Claude for a structured macro estimate of a single meal photo."""
+    return estimate_from_photos(client, model, [(image_b64, media_type)], note=note)
 
 
 # ---------------------------------------------------------------------------

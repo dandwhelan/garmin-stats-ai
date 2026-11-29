@@ -269,6 +269,27 @@ def test_api_estimate_uses_agent_client(api_client, monkeypatch):
     assert r.json()["estimate"]["description"] == "Toast"
     assert bundle.agent._client.calls[0]["model"] == "test-model"
 
+    # Multi-photo payload sends every image block in one request and enforces MAX_PHOTOS.
+    r2 = api_client.post("/api/meals/estimate", json={
+        "user": "default",
+        "images": [
+            {"image_b64": "aGVsbG8=", "media_type": "image/jpeg"},
+            {"image_b64": "d29ybGQ=", "media_type": "image/png"},
+        ],
+        "note": "plate + packet",
+    })
+    assert r2.status_code == 200, r2.text
+    content = bundle.agent._client.calls[1]["messages"][0]["content"]
+    img_blocks = [b for b in content if b["type"] == "image"]
+    assert len(img_blocks) == 2
+    assert img_blocks[1]["source"]["media_type"] == "image/png"
+    assert "Multiple photos" in content[-1]["text"]
+
+    # Validation: empty and > MAX_PHOTOS rejected cleanly.
+    assert api_client.post("/api/meals/estimate", json={"user": "default"}).status_code == 400
+    too_many = [{"image_b64": "aGVsbG8="} for _ in range(meals.MAX_PHOTOS + 1)]
+    assert api_client.post("/api/meals/estimate", json={"user": "default", "images": too_many}).status_code == 400
+
 
 def test_agent_tool_get_meal_responses(sample_settings):
     from garmin_insights.db.memory import MemoryStore

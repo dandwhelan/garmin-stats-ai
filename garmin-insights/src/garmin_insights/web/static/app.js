@@ -2947,14 +2947,20 @@ function _shrinkImage(file, maxSide = 1280) {
   });
 }
 
-async function estimateMealPhoto(file) {
-  _mealStatus('Estimating from photo…');
+async function estimateMealPhotos(fileList) {
+  const files = Array.from(fileList || []).slice(0, 5);
+  if (!files.length) return;
+  const skipped = (fileList?.length || 0) - files.length;
+  const label = files.length === 1 ? 'photo' : `${files.length} photos`;
+  _mealStatus(`Estimating from ${label}…${skipped > 0 ? ' (using first 5)' : ''}`);
   try {
-    const image_b64 = await _shrinkImage(file);
+    const images = await Promise.all(
+      files.map(async file => ({ image_b64: await _shrinkImage(file), media_type: 'image/jpeg' }))
+    );
     const note = document.getElementById('meal-desc').value.trim();
     const res = await fetch('/api/meals/estimate', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: activeUser, image_b64, media_type: 'image/jpeg', note }),
+      body: JSON.stringify({ user: activeUser, images, note }),
     });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
@@ -3012,7 +3018,7 @@ async function scanBarcodePhoto(file) {
   document.getElementById('meal-cancel').addEventListener('click', () => { _resetMealForm(); _mealStatus(''); });
   const photo = document.getElementById('meal-photo');
   document.getElementById('meal-photo-btn').addEventListener('click', () => photo.click());
-  photo.addEventListener('change', () => { if (photo.files[0]) estimateMealPhoto(photo.files[0]); photo.value = ''; });
+  photo.addEventListener('change', () => { if (photo.files?.length) estimateMealPhotos(photo.files); photo.value = ''; });
   document.getElementById('meal-barcode-btn').addEventListener('click', lookupMealBarcode);
   if ('BarcodeDetector' in window) {
     const scan = document.getElementById('meal-barcode-scan');
