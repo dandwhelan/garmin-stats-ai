@@ -649,8 +649,10 @@ class InsightScanner:
             findings.append(finding)
 
         day_map = g_summary.get("days") or {}
-        yesterday = (today - timedelta(days=1)).isoformat()
-        recent_days = [today.isoformat(), yesterday]
+        # Complete days only: today is a partial, daytime-heavy day (meals, no
+        # overnight), so its CV reads high and TIR low — the same reason
+        # cumulative metrics exclude today elsewhere.
+        recent_days = [(today - timedelta(days=k)).isoformat() for k in (1, 2)]
 
         # 1. High CV (concern direction ONLY: > 25% or > prior mean + 1.5 SD)
         all_cvs = {
@@ -712,7 +714,9 @@ class InsightScanner:
                     f["baseline_mean"] = round(prior_mean, 1)
                 if prior_sd is not None:
                     f["baseline_std"] = round(prior_sd, 1)
-                _emit(f, "sleep_glucose_response")
+                # Low TIR is a variability finding; tagging it with the
+                # sleep→glucose rule led the agent to blame sleep by default.
+                _emit(f, "personal_glycaemic_variability")
 
         # 3. Recent big unlogged rises (within last 3 days, >= 2.0 mmol/L)
         rise_cutoff = (today - timedelta(days=3)).isoformat()
@@ -759,7 +763,7 @@ class InsightScanner:
             resp = m.get("response")
             if not isinstance(resp, dict):
                 continue
-            if set(resp.get("flags") or []) & {"overlap", "exercise"}:
+            if set(resp.get("flags") or []) & meals.CONFOUNDING_FLAGS:
                 continue
             if float(resp.get("dip_mmol") or 0) >= 0.6:
                 dip_meals.append(m)

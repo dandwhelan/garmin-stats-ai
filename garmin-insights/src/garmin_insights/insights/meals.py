@@ -74,6 +74,13 @@ _MIN_WINDOW_COVERAGE = 0.6
 # A dip only counts when it is a real fall below baseline, not sensor noise.
 _DIP_MIN_MMOL = 0.3
 RELIABLE_SERVINGS = 3
+# Response flags that make a meal's numbers untrustworthy for rankings,
+# medians, correlations and the response model:
+#   overlap  — another meal inside the 2 h rise window
+#   exercise — a recorded activity during the rise
+#   late_log — peak ≤10 min after the logged time, so the "baseline" already
+#              contains part of the rise and the rise is understated
+CONFOUNDING_FLAGS = frozenset({"overlap", "exercise", "late_log"})
 
 _trapezoid = getattr(np, "trapezoid", None) or np.trapz  # numpy<2 fallback
 
@@ -207,9 +214,16 @@ def daily_meal_metrics(db_path: str, start: str, end: str) -> dict[str, dict[str
         d["meals_logged"] += 1
         if m.get("carbs_g") is not None:
             d["meal_carbs_g"] = round(d.get("meal_carbs_g", 0) + m["carbs_g"], 1)
+        else:
+            d["meals_missing_carbs"] = d.get("meals_missing_carbs", 0) + 1
         hour = int(m["eaten_at"][11:13]) + int(m["eaten_at"][14:16]) / 60
         d["first_meal_hour"] = round(min(d.get("first_meal_hour", 99), hour), 2)
         d["last_meal_hour"] = round(max(d.get("last_meal_hour", -1), hour), 2)
+    # A partial sum read as the day's total makes an un-filled meal look like
+    # a low-carb day, so the total is only reported when every meal has carbs.
+    for d in out.values():
+        if d.get("meals_missing_carbs"):
+            d.pop("meal_carbs_g", None)
     return out
 
 
@@ -518,6 +532,15 @@ def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float) -> di
     """Response metrics for one meal from a clean local-time glucose curve (mmol/L)."""
     pre = _window(curve, t0, -_BASELINE_MIN, 0)
     post = _window(curve, t0, 0, _PEAK_WINDOW_MIN)
+    # Use the spacing of the readings around THIS meal: a window-wide median
+    # (1 min once Juggluco data exists) would reject meals that fall in a
+    # 15-min LibreView-only stretch for "too few points".
+    around = _window(curve, t0, -_BASELINE_MIN, _DIP_WINDOW[1])
+    if len(around) >= 3:
+        diffs = np.diff(around.index.asi8) / 6e10
+        diffs = diffs[diffs > 0]
+        if diffs.size:
+            interval_min = float(np.clip(np.median(diffs), 1.0, 15.0))
     expected = _PEAK_WINDOW_MIN / interval_min
     if pre.empty or len(post) < max(3, _MIN_WINDOW_COVERAGE * expected):
         return None
@@ -676,6 +699,15 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
         if any(abs((t - t0).total_seconds()) / 60 < _PEAK_WINDOW_MIN and j != i
                for j, t in enumerate(times)):
             flags.append("overlap")
+        # A later meal/snack 2–4 h after eating lands in the dip window and
+        # lifts (or masks) the dip; the rise is still valid, the dip is not.
+        if "dip_mmol" in resp and any(
+            j != i and _PEAK_WINDOW_MIN <= (t - t0).total_seconds() / 60 <= _DIP_WINDOW[1]
+            for j, t in enumerate(times)
+        ):
+            resp.pop("dip_mmol", None)
+            resp.pop("dip_min_after", None)
+            flags.append("dip_overlap")
         w_end = t0 + pd.Timedelta(minutes=_PEAK_WINDOW_MIN)
         if any(a < w_end and b > t0 for a, b in activities):
             flags.append("exercise")
@@ -706,7 +738,7 @@ def sluggishness_analysis(meals: list[dict[str, Any]]) -> dict[str, Any]:
         c = m.get("post_meal_checkin")
         if not r or not c or c.get("energy") is None:
             continue
-        if set(r.get("flags", [])) & {"overlap", "exercise"}:
+        if set(r.get("flags", [])) & CONFOUNDING_FLAGS:
             continue
         paired.append(m)
 
@@ -758,7 +790,7 @@ def sluggishness_analysis(meals: list[dict[str, Any]]) -> dict[str, Any]:
         clean_resps = [
             m["response"]
             for m in ms
-            if m.get("response") and not (set(m["response"].get("flags", [])) & {"overlap", "exercise"})
+            if m.get("response") and not (set(m["response"].get("flags", [])) & CONFOUNDING_FLAGS)
         ]
         dips = [r["dip_mmol"] for r in clean_resps if "dip_mmol" in r]
         rises = [r["rise_mmol"] for r in clean_resps if "rise_mmol" in r]
@@ -785,7 +817,7 @@ def sluggishness_analysis(meals: list[dict[str, Any]]) -> dict[str, Any]:
 def food_summary(meals: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Median response per meal description, ranked by rise.
 
-    Confounded responses (overlap / exercise) are left out. ``reliable`` only
+    Confounded responses (``CONFOUNDING_FLAGS``: overlap / exercise / late_log) are left out. ``reliable`` only
     from RELIABLE_SERVINGS clean servings. When a food appears in ≥2 time-of-day
     buckets with ≥2 clean servings in at least two buckets, attaches
     ``by_time_of_day`` and ``time_of_day_delta``.
@@ -795,7 +827,7 @@ def food_summary(meals: list[dict[str, Any]]) -> list[dict[str, Any]]:
     names: dict[str, str] = {}
     for m in meals:
         r = m.get("response")
-        if not r or set(r.get("flags", [])) & {"overlap", "exercise"}:
+        if not r or set(r.get("flags", [])) & CONFOUNDING_FLAGS:
             continue
         key = m["description"].strip().lower()
         groups.setdefault(key, []).append(r)
@@ -848,7 +880,7 @@ def time_of_day_summary(meals: list[dict[str, Any]]) -> dict[str, Any]:
     buckets: dict[str, list[dict[str, Any]]] = {b: [] for b in _TIME_BUCKETS}
     for m in meals:
         r = m.get("response")
-        if not r or set(r.get("flags", [])) & {"overlap", "exercise"}:
+        if not r or set(r.get("flags", [])) & CONFOUNDING_FLAGS:
             continue
         if not m.get("eaten_at"):
             continue

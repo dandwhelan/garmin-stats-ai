@@ -370,3 +370,22 @@ def test_juggluco_ng_real_payload_extracts_sensor_id_and_handles_empty():
     assert rows[0]["device"] == "Juggluco"
     assert rows[0]["time"] == "2026-11-29T09:39:06Z"
 
+
+
+def test_csv_day_keeps_metrics_when_live_data_shares_the_window(tmp_path):
+    """15-min LibreView history must not look ~7 % covered next to 1-min data."""
+    db = str(tmp_path / "mixed.db")
+    rows = []
+    t = datetime(2026, 11, 10, tzinfo=timezone.utc)
+    while t < datetime(2026, 11, 15, tzinfo=timezone.utc):
+        csv_era = t < datetime(2026, 11, 12, tzinfo=timezone.utc)
+        rows.append({"time": t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     "source": "libreview_csv" if csv_era else "nightscout",
+                     "mg_dl": 100.0, "sensor_id": "S1",
+                     "record_type": "historic" if csv_era else "cgm"})
+        t += timedelta(minutes=15 if csv_era else 1)
+    glucose.upsert_readings(db, rows)
+    alone = glucose.daily_metrics(db, "2026-11-10", "2026-11-11")["2026-11-11"]
+    mixed = glucose.daily_metrics(db, "2026-11-10", "2026-11-14")["2026-11-11"]
+    assert alone["glucose_coverage_pct"] == mixed["glucose_coverage_pct"] == 100
+    assert "glucose_mean_mmol" in mixed

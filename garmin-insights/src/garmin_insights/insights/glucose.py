@@ -557,21 +557,53 @@ def _sampling_minutes(df: pd.DataFrame) -> float:
     return float(np.clip(diffs.median(), 1.0, 15.0)) if not diffs.empty else 15.0
 
 
+def _reading_minutes(day_df: pd.DataFrame) -> np.ndarray:
+    """Minutes of sensor time each reading stands for.
+
+    Each reading covers the gap to the next one, capped at 15 min (the
+    LibreView historic interval) so a gap is never counted as coverage; the
+    last reading gets the day's median spacing. Weighting per reading keeps
+    coverage honest when 15-min CSV history and 1-min Nightscout data sit in
+    the same window — a single window-wide interval made full CSV days look
+    ~7 % covered and silently dropped them.
+    """
+    n = len(day_df)
+    if n == 0:
+        return np.zeros(0)
+    if n == 1:
+        return np.array([15.0])
+    t = pd.DatetimeIndex(day_df["time"])
+    gaps = np.diff(t.asi8) / 6e10  # ns → minutes
+    gaps = np.clip(gaps, 0.0, 15.0)
+    positive = gaps[gaps > 0]
+    last = float(np.median(positive)) if positive.size else 15.0
+    return np.append(gaps, min(last, 15.0))
+
+
 def _round(v: float | None, nd: int = 1) -> float | None:
     if v is None or not np.isfinite(v):
         return None
     return round(float(v), nd)
 
 
-def day_metrics(day_df: pd.DataFrame, interval_min: float) -> dict[str, Any]:
+def day_metrics(day_df: pd.DataFrame, interval_min: float | None = None) -> dict[str, Any]:
     """Metrics for one local day's flagged readings (already filtered to the day).
 
     Early-sensor and compression-low readings are excluded. Returns only the
     coverage keys when coverage is below ``MIN_DAY_COVERAGE_PCT``.
+
+    Coverage is time-weighted per reading (``_reading_minutes``); pass
+    ``interval_min`` only to force a fixed spacing (legacy callers / tests).
     """
+    day_df = day_df.sort_values("time")
     n_total = len(day_df)
-    clean = day_df[~day_df["early_sensor"] & ~day_df["compression_low"]]
-    coverage = min(100.0, len(clean) * interval_min / 1440 * 100)
+    is_clean = (~day_df["early_sensor"] & ~day_df["compression_low"]).to_numpy(dtype=bool)
+    clean = day_df[is_clean]
+    if interval_min is None:
+        covered_min = float(_reading_minutes(day_df)[is_clean].sum())
+    else:
+        covered_min = len(clean) * interval_min
+    coverage = min(100.0, covered_min / 1440 * 100)
     out: dict[str, Any] = {
         "glucose_coverage_pct": _round(coverage, 0),
         "glucose_readings": n_total,
@@ -629,9 +661,8 @@ def daily_metrics(db_path: str, start: str, end: str) -> dict[str, dict[str, Any
     df = load_flagged(db_path, start, end)
     if df.empty:
         return {}
-    interval = _sampling_minutes(df)
     df = df.assign(_day=df["local"].dt.strftime("%Y-%m-%d"))
-    return {day: day_metrics(g, interval) for day, g in df.groupby("_day")}
+    return {day: day_metrics(g) for day, g in df.groupby("_day")}
 
 
 def intraday_series(df: pd.DataFrame, max_points: int = 3000) -> list[dict[str, Any]]:
@@ -674,7 +705,7 @@ def summary(db_path: str, start: str, end: str, include_series: bool = True) -> 
         return {"available": False, "start": start, "end": end, "units": "mmol/L"}
     interval = _sampling_minutes(df)
     days = {
-        day: day_metrics(g, interval)
+        day: day_metrics(g)
         for day, g in df.assign(_day=df["local"].dt.strftime("%Y-%m-%d")).groupby("_day")
     }
     clean = df[~df["early_sensor"] & ~df["compression_low"]]
