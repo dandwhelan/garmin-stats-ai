@@ -243,6 +243,22 @@ def _in_activity(t: pd.Timestamp, acts: list[dict[str, Any]], pad_after_min: int
                for a in acts)
 
 
+def _activity_mask(index: pd.Index, acts: list[dict[str, Any]], pad_after_min: int = 15):
+    """Vectorised ``_in_activity`` for a whole DatetimeIndex (a month of
+    readings × every activity was the calendar's hot loop)."""
+    import numpy as np
+
+    hit = np.zeros(len(index), dtype=bool)
+    if len(index) == 0:
+        return hit
+    for a in acts:
+        lo, hi = a["start"] - pd.Timedelta(minutes=5), a["end"] + pd.Timedelta(minutes=pad_after_min)
+        if hi < index[0] or lo > index[-1]:
+            continue
+        hit |= np.asarray((index >= lo) & (index <= hi))
+    return hit
+
+
 def _runs(mask: pd.Series, max_gap_min: float) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     """Contiguous True runs in a time-indexed boolean Series, bridging gaps."""
     idx = mask.index[mask.to_numpy()]
@@ -296,7 +312,7 @@ def _stress_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
     if s.empty:
         return []
     acts = data["activities"]
-    s = s[[not _in_activity(t, acts) for t in s.index]]
+    s = s[~_activity_mask(s.index, acts)]
     out = []
     for a, b in _runs(s >= STRESS_ON, max_gap_min=9):
         seg = s[(s.index >= a) & (s.index <= b)]
@@ -332,7 +348,7 @@ def _hr_moments(day: str, data: dict[str, Any], resting_hr: float | None) -> lis
         return []
     acts = data["activities"]
     steps = data["steps"]
-    hr = hr[[not _in_activity(t, acts) for t in hr.index]]
+    hr = hr[~_activity_mask(hr.index, acts)]
     out = []
     for a, b in _runs(hr >= resting_hr + HR_ABOVE_REST, max_gap_min=6):
         dur = (b - a).total_seconds() / 60 + 2
@@ -442,7 +458,7 @@ def _moving_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
     if steps.empty:
         return []
     acts = data["activities"]
-    busy = pd.Series([v >= MOVING_STEPS_15 and not _in_activity(t, acts, 0) for t, v in steps.items()],
+    busy = pd.Series((steps.to_numpy() >= MOVING_STEPS_15) & ~_activity_mask(steps.index, acts, 0),
                      index=steps.index)
     out = []
     for a, b in _runs(busy, max_gap_min=15):
