@@ -3016,6 +3016,9 @@ async function scanBarcodePhoto(file) {
   document.getElementById('meal-time').addEventListener('change', loadMealLog);
   document.getElementById('meal-save').addEventListener('click', saveMeal);
   document.getElementById('meal-cancel').addEventListener('click', () => { _resetMealForm(); _mealStatus(''); });
+  const camPhoto = document.getElementById('meal-photo-camera');
+  document.getElementById('meal-photo-camera-btn')?.addEventListener('click', () => camPhoto?.click());
+  camPhoto?.addEventListener('change', () => { if (camPhoto.files?.length) estimateMealPhotos(camPhoto.files); camPhoto.value = ''; });
   const photo = document.getElementById('meal-photo');
   document.getElementById('meal-photo-btn').addEventListener('click', () => photo.click());
   photo.addEventListener('change', () => { if (photo.files?.length) estimateMealPhotos(photo.files); photo.value = ''; });
