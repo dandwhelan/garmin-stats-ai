@@ -62,6 +62,13 @@ RISE_MMOL = 2.0
 LOW_MMOL = 3.9
 LOW_MIN_MIN = 10
 MOVING_STEPS_15 = 1000
+WAKE_MIN = 20          # an awake spell in the night worth asking about
+WAKE_MERGE_MIN = 10    # awake segments this close count as one spell
+NIGHT_STRESS_UP = 8    # sleep stress above the usual (median of the last 28 nights)
+NIGHT_RHR_UP = 5       # resting HR above the usual
+STRAIN_RHR_UP = 4      # morning check: resting HR up by this...
+STRAIN_HRV_DROP = 0.12 # ...and overnight HRV down by this fraction, together
+BASELINE_NIGHTS = 28
 MAX_NOTE = 500
 
 CHOICES = {
@@ -70,6 +77,9 @@ CHOICES = {
     "glucose_rise": ["Ate something", "Sugary drink", "Stress", "Exercise", "Not sure"],
     "glucose_low": ["Felt fine", "Shaky / hungry", "Tired / foggy", "Lying on the sensor"],
     "moving": ["Walk", "Housework", "Shopping", "With the kids", "Other"],
+    "wake": ["Kids", "Toilet", "Too hot / cold", "Noise", "Mind racing", "Not sure"],
+    "night": ["Alcohol", "Late / heavy meal", "Feeling ill", "Stress / worry", "Too warm", "Late workout", "Not sure"],
+    "recovery": ["Fine", "Run down", "Getting ill", "Hungover", "Sore from training"],
 }
 QUESTIONS = {
     "stress": "What was going on?",
@@ -77,6 +87,14 @@ QUESTIONS = {
     "glucose_rise": "Did you eat or drink something?",
     "glucose_low": "How did you feel?",
     "moving": "What were you doing?",
+    "wake": "What woke you?",
+    "night": "What might explain it?",
+    "recovery": "How are you feeling?",
+}
+# Garmin lifestyle-log behaviours that explain a rough night (logged the day before).
+LIFESTYLE_CAUSES = {
+    "Alcohol": "alcohol", "Late Meals": "late meal", "Heavy Meals": "heavy meal",
+    "Late Caffeine": "late caffeine", "Illness": "illness",
 }
 
 
@@ -216,6 +234,73 @@ def _glucose_frame(db_path: str, start: str, end: str) -> pd.DataFrame:
     return glucose.flag_quality(df)
 
 
+def _sleep_nights(db_path: str, start: str, end: str) -> pd.DataFrame:
+    """One row per night (keyed by wake-up date) with the usual values from
+    the previous ``BASELINE_NIGHTS`` nights, for [start, end]."""
+    lo = (datetime.fromisoformat(start) - timedelta(days=BASELINE_NIGHTS + 14)).strftime("%Y-%m-%d")
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            df = pd.read_sql_query(
+                "SELECT date, sleep_time_seconds AS secs, sleep_score AS score, avg_sleep_stress AS st, "
+                "resting_heart_rate AS rhr, avg_overnight_hrv AS hrv, sleep_start, sleep_end "
+                "FROM sleep_summary WHERE date >= ? AND date <= ? ORDER BY date",
+                conn, params=(lo, end),
+            )
+        finally:
+            conn.close()
+    except Exception:
+        return pd.DataFrame()
+    if df.empty:
+        return df
+    df = df.drop_duplicates("date", keep="last").set_index("date")
+    for col in ("secs", "score", "st", "rhr", "hrv"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+        df["usual_" + col] = df[col].shift(1).rolling(BASELINE_NIGHTS, min_periods=7).median()
+    for col in ("sleep_start", "sleep_end"):
+        ts = pd.to_datetime(df[col], format="ISO8601", utc=True, errors="coerce")
+        df[col] = _to_local_naive(pd.DatetimeIndex(ts)) if ts.notna().any() else pd.NaT
+    return df
+
+
+def _awake_segments(db_path: str, start: str, end: str) -> list[tuple[pd.Timestamp, float]]:
+    lo, hi = _utc_bounds(start, end)
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            df = pd.read_sql_query(
+                "SELECT time, stage_seconds FROM sleep_intraday WHERE stage_level = 3 AND time >= ? AND time < ?",
+                conn, params=(lo, hi),
+            )
+        finally:
+            conn.close()
+    except Exception:
+        return []
+    if df.empty:
+        return []
+    ts = _to_local_naive(pd.DatetimeIndex(pd.to_datetime(df["time"], format="ISO8601", utc=True)))
+    return sorted(zip(ts, pd.to_numeric(df["stage_seconds"], errors="coerce").fillna(0) / 60))
+
+
+def _lifestyle(db_path: str, start: str, end: str) -> dict[str, set[str]]:
+    lo = (datetime.fromisoformat(start) - timedelta(days=1)).strftime("%Y-%m-%d")
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            rows = conn.execute(
+                "SELECT date, behavior FROM lifestyle_journal WHERE status = 1 AND date >= ? AND date <= ?",
+                (lo, end),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+    out: dict[str, set[str]] = {}
+    for d, b in rows:
+        out.setdefault(d, set()).add(str(b).strip())
+    return out
+
+
 def load_range(db_path: str, start: str, end: str) -> dict[str, Any]:
     """Every series the detector needs for [start, end], loaded once."""
     return {
@@ -226,6 +311,9 @@ def load_range(db_path: str, start: str, end: str) -> dict[str, Any]:
         "glucose": _glucose_frame(db_path, start, end),
         "activities": _activities(db_path, start, end),
         "meals": meals.get_meals(db_path, start, end),
+        "sleep": _sleep_nights(db_path, start, end),
+        "awake": _awake_segments(db_path, start, end),
+        "lifestyle": _lifestyle(db_path, start, end),
     }
 
 
@@ -256,6 +344,22 @@ def _activity_mask(index: pd.Index, acts: list[dict[str, Any]], pad_after_min: i
         if hi < index[0] or lo > index[-1]:
             continue
         hit |= np.asarray((index >= lo) & (index <= hi))
+    return hit
+
+
+def _asleep_mask(index: pd.Index, day: str, data: dict[str, Any]):
+    """True while asleep — last night and tonight. Night-time stress and HR are
+    judged as a whole by the restless-night check instead."""
+    import numpy as np
+
+    hit = np.zeros(len(index), dtype=bool)
+    sl = data.get("sleep")
+    if sl is None or sl.empty or len(index) == 0:
+        return hit
+    nxt = (datetime.fromisoformat(day) + timedelta(days=1)).strftime("%Y-%m-%d")
+    for d in (day, nxt):
+        if d in sl.index and pd.notna(sl.loc[d, "sleep_start"]) and pd.notna(sl.loc[d, "sleep_end"]):
+            hit |= np.asarray((index >= sl.loc[d, "sleep_start"]) & (index <= sl.loc[d, "sleep_end"]))
     return hit
 
 
@@ -312,7 +416,7 @@ def _stress_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
     if s.empty:
         return []
     acts = data["activities"]
-    s = s[~_activity_mask(s.index, acts)]
+    s = s[~_activity_mask(s.index, acts) & ~_asleep_mask(s.index, day, data)]
     out = []
     for a, b in _runs(s >= STRESS_ON, max_gap_min=9):
         seg = s[(s.index >= a) & (s.index <= b)]
@@ -348,7 +452,7 @@ def _hr_moments(day: str, data: dict[str, Any], resting_hr: float | None) -> lis
         return []
     acts = data["activities"]
     steps = data["steps"]
-    hr = hr[~_activity_mask(hr.index, acts)]
+    hr = hr[~_activity_mask(hr.index, acts) & ~_asleep_mask(hr.index, day, data)]
     out = []
     for a, b in _runs(hr >= resting_hr + HR_ABOVE_REST, max_gap_min=6):
         dur = (b - a).total_seconds() / 60 + 2
@@ -475,6 +579,93 @@ def _moving_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _night(day: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    sl = data.get("sleep")
+    if sl is None or sl.empty or day not in sl.index:
+        return None
+    row = sl.loc[day]
+    if pd.isna(row["sleep_start"]) or pd.isna(row["sleep_end"]):
+        return None
+    return row
+
+
+def _usual_text(name: str, v: float, usual: float) -> str:
+    return f"{name} {int(round(v))} (usually {int(round(usual))})"
+
+
+def _night_causes(day: str, data: dict[str, Any], row) -> list[str]:
+    """What the logs say about the evening before: Garmin lifestyle logging,
+    a meal or a workout close to bedtime."""
+    prev = (datetime.fromisoformat(day) - timedelta(days=1)).strftime("%Y-%m-%d")
+    logged = data.get("lifestyle", {}).get(prev, set())
+    causes = [c for b, c in LIFESTYLE_CAUSES.items() if b in logged]
+    if "Illness" in data.get("lifestyle", {}).get(day, set()) and "illness" not in causes:
+        causes.append("illness")
+    bed = row["sleep_start"]
+    if "late meal" not in causes and any(
+            bed - pd.Timedelta(hours=2.5) <= pd.Timestamp(m["eaten_at"]) <= bed for m in data["meals"]):
+        causes.append("late meal")
+    if any(bed - pd.Timedelta(hours=3) <= a["end"] <= bed for a in data["activities"]):
+        causes.append("late workout")
+    return causes
+
+
+def _night_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
+    row = _night(day, data)
+    if row is None:
+        return []
+    out = []
+    start, end = row["sleep_start"], row["sleep_end"]
+
+    # 1. Awake spells in the night (not the final wake-up).
+    spells: list[list] = []
+    for t, mins in data.get("awake", []):
+        if not (start <= t < end - pd.Timedelta(minutes=WAKE_MIN)) or mins <= 0:
+            continue
+        t_end = t + pd.Timedelta(minutes=mins)
+        if spells and t - spells[-1][1] <= pd.Timedelta(minutes=WAKE_MERGE_MIN):
+            spells[-1][1] = t_end
+            spells[-1][2] += mins
+        else:
+            spells.append([t, t_end, mins])
+    for a, b, mins in sorted([sp for sp in spells if sp[2] >= WAKE_MIN], key=lambda sp: -sp[2])[:2]:
+        out.append({
+            "kind": "wake", "start": a, "end": b, "icon": "alarm", "tone": "warn",
+            "title": f"Awake for {_duration_text(mins)}", "label": "Awake in the night",
+            "detail": f"{_duration_text((a - start).total_seconds() / 60)} after falling asleep",
+            "minutes": round(mins),
+        })
+
+    # 2 + 8. A restless night, or the morning strain check (resting HR up and HRV down).
+    def up(col, by):
+        return pd.notna(row[col]) and pd.notna(row["usual_" + col]) and row[col] >= row["usual_" + col] + by
+    st_hot, rhr_hot = up("st", NIGHT_STRESS_UP), up("rhr", NIGHT_RHR_UP)
+    strain = (up("rhr", STRAIN_RHR_UP) and pd.notna(row["hrv"]) and pd.notna(row["usual_hrv"])
+              and row["hrv"] <= row["usual_hrv"] * (1 - STRAIN_HRV_DROP))
+    if st_hot or rhr_hot or strain:
+        evidence = []
+        if pd.notna(row["st"]) and pd.notna(row["usual_st"]):
+            evidence.append(_usual_text("sleep stress", row["st"], row["usual_st"]))
+        if pd.notna(row["rhr"]) and pd.notna(row["usual_rhr"]):
+            evidence.append(_usual_text("resting HR", row["rhr"], row["usual_rhr"]))
+        if pd.notna(row["hrv"]) and pd.notna(row["usual_hrv"]):
+            evidence.append(_usual_text("HRV", row["hrv"], row["usual_hrv"]))
+        kind = "night" if (st_hot or rhr_hot) else "recovery"
+        item = {
+            "kind": kind, "start": end + pd.Timedelta(seconds=1), "icon": "temperature", "tone": "warn",
+            "title": "Restless night" if kind == "night" else "Body under strain",
+            "label": "Restless night" if kind == "night" else "Morning strain",
+            "evidence": evidence, "detail": " · ".join(evidence),
+        }
+        causes = _night_causes(day, data, row)
+        if causes:
+            item["causes"] = causes
+            item["explained_by"] = "logs"
+            item["detail"] += " · likely: " + ", ".join(causes)
+        out.append(item)
+    return out
+
+
 def _context_moments(day: str, data: dict[str, Any], summary: dict[str, Any] | None,
                      glucose_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     t0 = pd.Timestamp(day)
@@ -492,6 +683,9 @@ def _context_moments(day: str, data: dict[str, Any], summary: dict[str, Any] | N
             morning = bb[bb.index < t0 + pd.Timedelta(hours=12)]
             if not morning.empty:
                 wake = morning.idxmax()
+        night = _night(day, data)
+        if night is not None:
+            wake = night["sleep_end"]
         out.append({"kind": "sleep", "start": wake if wake is not None else t0 + pd.Timedelta(hours=7),
                     "icon": "moon", "tone": "neutral", "title": "Sleep", "detail": " · ".join(bits)})
     for a in data["activities"]:
@@ -535,7 +729,7 @@ def detect(day: str, data: dict[str, Any], summary: dict[str, Any] | None = None
             hit["detail"] += f" · heart rate up to {h['title'].split()[2]} bpm"
         else:
             hr_items.append(h)
-    items = (stress + hr_items + _moving_moments(day, data)
+    items = (stress + hr_items + _moving_moments(day, data) + _night_moments(day, data)
              + [x for x in g if not x.get("meal_id")]
              + _context_moments(day, data, summary, g))
     items.sort(key=lambda m: m["start"])
@@ -649,6 +843,131 @@ def recap(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
     }
 
 
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _said(m: dict[str, Any]) -> str:
+    a = m.get("answer") or {}
+    return " — ".join(x for x in (a.get("choice"), a.get("note")) if x)
+
+
+def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
+                summary: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """A short written summary built from fixed sentences — no AI. Each entry
+    is ``{id, p, text}``: ``text`` is the English sentence, ``id`` + ``p``
+    (params) let the page render it in another language."""
+    s = summary or {}
+    is_today = day == datetime.now().strftime("%Y-%m-%d")
+    out: list[dict[str, Any]] = []
+
+    def say(sid: str, text: str, **p):
+        out.append({"id": sid, "p": p, "text": text})
+
+    # Sleep
+    row = _night(day, data)
+    secs = (row["secs"] if row is not None and pd.notna(row["secs"]) else None) or s.get("sleepTimeSeconds")
+    score = (row["score"] if row is not None and pd.notna(row["score"]) else None) or s.get("sleepScore")
+    if secs:
+        dur = _duration_text(secs / 60)
+        sc = int(score) if score else None
+        tail = f" (sleep score {sc})" if sc else ""
+        if secs < 6 * 3600:
+            say("sleep_short", f"A short night: {dur} asleep{tail}.", dur=dur, score=sc)
+        else:
+            say("sleep", f"You slept {dur}{tail}.", dur=dur, score=sc)
+    wakes = sorted((m for m in moments if m["kind"] == "wake"), key=lambda m: m["time"])
+    if wakes:
+        times = [m["time"] for m in wakes]
+        say("sleep_wakes", f"You were awake for a while around {_and(times)}.", times=times)
+
+    # Night / recovery
+    rough = next((m for m in moments if m["kind"] in ("night", "recovery")), None)
+    if rough:
+        ev = rough.get("evidence", [])
+        if rough["kind"] == "night":
+            say("night_restless", f"It was a restless night: {', '.join(ev)}.", evidence=ev)
+        else:
+            say("recovery_strain", f"Your body showed signs of strain this morning: {', '.join(ev)}.", evidence=ev)
+        if rough.get("causes"):
+            say("night_causes", f"Likely reason: {_and(rough['causes'])}.", causes=rough["causes"])
+        what = _said(rough)
+        if what:
+            say("you_said", f"You put it down to: {what}.", what=what)
+    elif row is not None and pd.notna(row["rhr"]) and pd.notna(row["hrv"]) and pd.notna(row["usual_rhr"]):
+        rhr, hrv = int(row["rhr"]), int(row["hrv"])
+        say("recovery_ok", f"Recovery looked normal (resting HR {rhr}, HRV {hrv}).", rhr=rhr, hrv=hrv)
+
+    # Energy
+    bb = _day_slice(data["bb"], day)
+    if not bb.empty:
+        morning = bb[bb.index < pd.Timestamp(day) + pd.Timedelta(hours=12)]
+        hi = int(morning.max() if not morning.empty else bb.max())
+        lo = int(bb.iloc[-1])
+        if is_today:
+            say("bb_now", f"Body Battery peaked at {hi} and is at {lo} now.", hi=hi, lo=lo)
+        else:
+            say("bb", f"Body Battery peaked at {hi} and finished at {lo}.", hi=hi, lo=lo)
+
+    # Stress
+    stress = [m for m in moments if m["kind"] in ("stress", "hr")]
+    peaks = [m for m in stress if m["kind"] == "stress"]
+    if peaks:
+        top = max(peaks, key=lambda m: m.get("peak", 0))
+        n = len(peaks)
+        say("stress_peaks", f"Stress ran high {'once' if n == 1 else f'{n} times'}; "
+            f"the biggest was {int(top['peak'])} around {top['time']}.",
+            n=n, peak=int(top["peak"]), time=top["time"])
+        what = _said(top)
+        if what:
+            say("you_said", f"You put it down to: {what}.", what=what)
+    elif not stress and not _day_slice(data["stress"], day).empty:
+        say("stress_calm", "No big stress spikes.")
+
+    # Movement
+    acts = [m for m in moments if m["kind"] == "activity"]
+    if acts:
+        names = [f"{m['title']} ({m['detail'].split(' · ')[0]})" for m in acts]
+        say("acts", f"You did {_and(names)}.", acts=names)
+    else:
+        say("acts_none", "No workouts recorded.")
+    steps = _day_slice(data["steps"], day)
+    total = int(steps.sum()) if not steps.empty else int(s.get("totalSteps") or 0)
+    if total:
+        say("steps", f"{total:,} steps{' so far' if is_today else ''}.", steps=f"{total:,}", today=is_today)
+
+    # Glucose
+    curve, _ = _glucose_curve(day, data)
+    curve = curve[curve.index >= pd.Timestamp(day)] if not curve.empty else curve
+    if not curve.empty:
+        tir = int(round(((curve >= LOW_MMOL) & (curve <= 7.8)).mean() * 100))
+        say("glucose", f"Glucose was in range {tir}% of the time ({curve.min():.1f}–{curve.max():.1f} mmol/L).",
+            tir=tir, lo=f"{curve.min():.1f}", hi=f"{curve.max():.1f}")
+        rises = [g for g in _glucose_moments(day, data) if g["kind"] == "glucose_rise"]
+        if rises:
+            big = max(rises, key=lambda g: g["rise"])
+            meal = next((m for m in data["meals"] if m["id"] == big.get("meal_id")), None)
+            after = _short(meal["description"], 36) if meal else ""
+            say("glucose_rise", f"The biggest rise was +{big['rise']:.1f} around {_hm(big['start'])}"
+                + (f" after {after}" if after else "") + ".",
+                rise=f"{big['rise']:.1f}", time=_hm(big["start"]), after=after)
+        lows = [m for m in moments if m["kind"] == "glucose_low"]
+        if lows:
+            say("glucose_lows", f"{_plural(len(lows), 'low')} under {LOW_MMOL}.", n=len(lows))
+
+    asked = [m for m in moments if m.get("question")]
+    left = sum(1 for m in asked if not m.get("answer"))
+    if left:
+        say("q_left", f"{_plural(left, 'moment')} still to explain.", n=left)
+    elif asked:
+        say("q_done", "Everything's explained.")
+    return out
+
+
 # ------------------------------------------------------------------ public
 
 def review_day(db_path: str, day: str, summary: dict[str, Any] | None = None,
@@ -661,7 +980,7 @@ def review_day(db_path: str, day: str, summary: dict[str, Any] | None = None,
         "date": day,
         "moments": moments,
         "orphan_answers": orphans,
-        "recap": recap(day, moments, data, summary),
+        "recap": recap(day, moments, data, summary) | {"summary": day_summary(day, moments, data, summary)},
         "has_data": bool(moments) or not _day_slice(data["stress"], day).empty,
     }
 

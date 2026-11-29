@@ -8034,7 +8034,7 @@ function renderPlants(p) {
 // ---- Journal → My Day: moments, questions, recap, calendar ----
 const MYDAY_ICONS = {
   stress: '⚡', hr: '💓', glucose_rise: '🩸', glucose_low: '⬇️', moving: '🚶',
-  activity: '🏃', meal: '🍽️', sleep: '🌙',
+  activity: '🏃', meal: '🍽️', sleep: '🌙', wake: '⏰', night: '🌡️', recovery: '🔋',
 };
 let _mydayInit = false;
 let _mydayDate = null;
@@ -8143,11 +8143,55 @@ function _mydayL(text) {
     [/^little movement$/, () => '几乎未活动'],
     [/^(\d+ h \d+ min|\d+ min)$/, (_, d) => dur(d)],
     [/^(.+) under ([\d.]+)$/, (_, d, v) => `低于 ${v} 共 ${dur(d)}`],
+    [/^(.+) after falling asleep$/, (_, d) => `入睡后 ${dur(d)}`],
+    [/^sleep stress (\d+) \(usually (\d+)\)$/, (_, v, u) => `睡眠压力 ${v}（平时 ${u}）`],
+    [/^resting HR (\d+) \(usually (\d+)\)$/, (_, v, u) => `静息心率 ${v}（平时 ${u}）`],
+    [/^HRV (\d+) \(usually (\d+)\)$/, (_, v, u) => `HRV ${v}（平时 ${u}）`],
+    [/^likely: (.+)$/, (_, c) => `可能原因：${c.split(', ').map(_mydayCause).join('、')}`],
   ];
   return text.split(' · ').map(part => {
     for (const [re, fn] of rules) if (re.test(part)) return part.replace(re, fn);
     return part;
   }).join(' · ');
+}
+
+const _MYDAY_CAUSES_ZH = {
+  alcohol: '饮酒', 'late meal': '晚餐太晚', 'heavy meal': '吃得太多', 'late caffeine': '晚间咖啡因',
+  illness: '生病', 'late workout': '睡前运动',
+};
+function _mydayCause(c) {
+  return (document.documentElement.lang || '').startsWith('zh') ? (_MYDAY_CAUSES_ZH[c] || c) : c;
+}
+
+// The day summary arrives as fixed sentences ({id, p, text}); English uses
+// `text`, Chinese is rebuilt from the same parameters.
+const _MYDAY_SUMMARY_ZH = {
+  sleep: p => `你睡了 ${_mydayL(p.dur)}${p.score ? `（睡眠评分 ${p.score}）` : ''}。`,
+  sleep_short: p => `睡眠偏短：只睡了 ${_mydayL(p.dur)}${p.score ? `（睡眠评分 ${p.score}）` : ''}。`,
+  sleep_wakes: p => `你在 ${p.times.join('、')} 左右醒了一段时间。`,
+  night_restless: p => `昨晚睡得不安稳：${p.evidence.map(_mydayL).join('，')}。`,
+  recovery_strain: p => `今早身体显示出疲劳迹象：${p.evidence.map(_mydayL).join('，')}。`,
+  night_causes: p => `可能原因：${p.causes.map(_mydayCause).join('、')}。`,
+  you_said: p => `你的回答：${p.what.split(' — ').map(w => (window.i18n ? window.i18n.tr(w) : w)).join(' — ')}。`,
+  recovery_ok: p => `恢复情况正常（静息心率 ${p.rhr}，HRV ${p.hrv}）。`,
+  bb: p => `身体电量最高 ${p.hi}，结束时为 ${p.lo}。`,
+  bb_now: p => `身体电量最高 ${p.hi}，现在为 ${p.lo}。`,
+  stress_peaks: p => `压力偏高 ${p.n} 次，最高 ${p.peak}，在 ${p.time} 左右。`,
+  stress_calm: () => '没有明显的压力高峰。',
+  acts: p => `你完成了：${p.acts.map(a => a.replace(/\s*\(([^)]+)\)$/, (_, d) => `（${_mydayL(d)}）`)).join('、')}。`,
+  acts_none: () => '没有记录运动。',
+  steps: p => `${p.today ? '目前' : '共'} ${p.steps} 步。`,
+  glucose: p => `血糖 ${p.tir}% 的时间在范围内（${p.lo}–${p.hi} mmol/L）。`,
+  glucose_rise: p => `最大升幅为 +${p.rise}，在 ${p.time} 左右${p.after ? `（${p.after}之后）` : ''}。`,
+  glucose_lows: p => `${p.n} 次低于 3.9。`,
+  q_left: p => `还有 ${p.n} 个时刻待解释。`,
+  q_done: () => '所有时刻都已解释。',
+};
+function _mydaySentence(x) {
+  const zh = (document.documentElement.lang || '').startsWith('zh');
+  const fn = zh && _MYDAY_SUMMARY_ZH[x.id];
+  if (!fn) return x.text;
+  try { return fn(x.p || {}); } catch (e) { return x.text; }
 }
 
 function renderMyDay() {
@@ -8163,7 +8207,10 @@ function renderMyDay() {
     const st = q && a >= q ? 'good' : 'progress';
     recapEl.innerHTML = `
       <p class="myday-headline">${_esc(r.headline || '')}</p>
-      <ul class="myday-lines">${(r.lines || []).map(l => `<li>${_esc(l)}</li>`).join('')}</ul>
+      ${r.summary && r.summary.length
+        ? `<p class="myday-summary">${r.summary.map(x => _esc(_mydaySentence(x)))
+            .join((document.documentElement.lang || '').startsWith('zh') ? '' : ' ')}</p>`
+        : `<ul class="myday-lines">${(r.lines || []).map(l => `<li>${_esc(l)}</li>`).join('')}</ul>`}
       ${q ? `<div class="myday-progress">
         <div class="food-track"><div class="food-fill ${st}" style="width:${pct}%"></div></div>
         <span class="food-bar-foot ${st}">${a >= q ? '✓ All answered' : `${a} of ${q} answered`}</span></div>`
