@@ -29,6 +29,7 @@ from garmin_insights.insights.checkins import (
 from garmin_insights.insights.glucose import SUMMARY_KEYS as GLUCOSE_SUMMARY_KEYS
 from garmin_insights.insights.glucose import daily_metrics as glucose_daily_metrics
 from garmin_insights.insights.meals import daily_meal_metrics
+from garmin_insights.insights.supplements import daily_supplements
 from garmin_insights.stats_utils import metabolic_age_years, to_kg
 
 logger = logging.getLogger(__name__)
@@ -171,6 +172,12 @@ class CacheBuilder:
             logger.debug("Check-in metrics failed for %s..%s: %s", start, end, e)
             checkins_by_day = {}
 
+        try:
+            supplements_by_day = daily_supplements(repo.db_path, start, end)
+        except Exception as e:
+            logger.debug("Supplement log failed for %s..%s: %s", start, end, e)
+            supplements_by_day = {}
+
         lj = repo.query_lifestyle_journal(start, end)
         lj_by_day: dict[str, list[pd.Series]] = {}
         if not lj.empty and "date" in lj.columns:
@@ -190,6 +197,7 @@ class CacheBuilder:
             "glucose": glucose_by_day,
             "meals": meals_by_day,
             "checkins": checkins_by_day,
+            "supplements": supplements_by_day,
             "lj": lj_by_day,
         }
 
@@ -327,6 +335,14 @@ class CacheBuilder:
             value = row.get("value", 0)
             if isinstance(value, pd.Series): value = value.iloc[0]
             lifestyle[behavior] = {"status": int(status), "value": float(value)}
+
+        # -- Supplements (Journal one-tap log) — names in the metrics, and
+        # "Supplement: X" behaviours so behaviour comparisons / experiments work.
+        supp = data.get("supplements", {}).get(date)
+        if supp:
+            # Text (like ``note``) so numeric scans over summary keys skip it.
+            summary["supplements"] = ", ".join(supp["names"])
+            lifestyle.update(supp["lifestyle"])
 
         return summary, lifestyle
 

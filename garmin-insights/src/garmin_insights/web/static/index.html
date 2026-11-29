@@ -20,7 +20,7 @@
       document.documentElement.dataset.themePref = pref;
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261129h" />
+  <link rel="stylesheet" href="/static/style.css?v=20261129i" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -934,6 +934,7 @@
     <!-- Sub-tab 1: Daily Note -->
     <section class="journal-subpanel active" id="jpanel-notes" data-jpanel="notes">
       <div class="journal-layout">
+        <div class="journal-left">
         <div class="journal-editor">
           <h2>Daily Note</h2>
           <p class="journal-hint">
@@ -952,6 +953,34 @@
             <button id="journal-delete" class="secondary-btn">Clear note</button>
             <span id="journal-status" class="journal-status"></span>
           </div>
+        </div>
+
+        <div class="journal-card supp-card" id="supp-card">
+          <div class="supp-head">
+            <h2>Supplements <span class="info-icon" tabindex="0">i<span class="info-tooltip">One tap logs your usual set. Past dates log at 08:00 (Morning) or 22:00 (Night). Each supplement becomes a daily behaviour the Health Agent can test against sleep, HRV and glucose — e.g. "do magnesium nights change my deep sleep?". Creatine is worth logging for the scale too: it holds water in muscle, which bio-impedance reads as body-composition change.</span></span></h2>
+            <button type="button" class="supp-edit-toggle" id="supp-edit-toggle" aria-expanded="false">Edit</button>
+          </div>
+          <div class="supp-presets">
+            <button type="button" class="supp-preset" data-preset="morning">
+              <span class="supp-preset-icon" aria-hidden="true">☀️</span>
+              <span class="supp-preset-text"><b>Morning</b><small id="supp-sub-morning"></small></span>
+            </button>
+            <button type="button" class="supp-preset" data-preset="night">
+              <span class="supp-preset-icon" aria-hidden="true">🌙</span>
+              <span class="supp-preset-text"><b>Night</b><small id="supp-sub-night"></small></span>
+            </button>
+          </div>
+          <div class="supp-chips" id="supp-chips" aria-label="Log a single supplement"></div>
+          <div class="supp-edit" id="supp-edit" hidden>
+            <label>Morning <input type="text" id="supp-edit-morning" maxlength="200" placeholder="Creatine, Vitamin D, Electrolytes"></label>
+            <label>Night <input type="text" id="supp-edit-night" maxlength="200" placeholder="Magnesium"></label>
+            <div class="journal-actions">
+              <button type="button" class="secondary-btn" id="supp-edit-save">Save sets</button>
+              <span class="journal-hint supp-edit-hint">Comma-separated. Remembered on this device.</span>
+            </div>
+          </div>
+          <span id="supp-status" class="journal-status"></span>
+        </div>
         </div>
         <div class="journal-recent">
           <div class="journal-calendar" id="journal-calendar">
@@ -1188,6 +1217,6 @@
     </div>
   </aside>
 
-  <script src="/static/app.js?v=20261129h"></script>
+  <script src="/static/app.js?v=20261129i"></script>
 </body>
 </html>

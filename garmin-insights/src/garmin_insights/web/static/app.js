@@ -6991,8 +6991,169 @@ function journalSetStatus(msg, isError) {
   }
 }
 
+// ---- Supplements (one-tap Morning / Night sets on the Daily Note tab) ----
+const SUPP_DEFAULT_SETS = {
+  morning: ['Creatine', 'Vitamin D', 'Electrolytes'],
+  night: ['Magnesium'],
+};
+const SUPP_PAST_TIMES = { morning: '08:00', night: '22:00' };
+let _suppEntries = [];
+let _suppDate = null;
+
+function _suppSetsKey() { return `supp-sets:${activeUser}`; }
+
+function _suppSets() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(_suppSetsKey()) || 'null');
+    if (saved && Array.isArray(saved.morning) && Array.isArray(saved.night)) return saved;
+  } catch (e) { /* fall through to defaults */ }
+  return SUPP_DEFAULT_SETS;
+}
+
+function _suppStatus(msg, isError = false) {
+  const el = document.getElementById('supp-status');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.style.color = isError ? 'var(--red, #c0392b)' : 'var(--muted, #888)';
+  if (msg && !isError) setTimeout(() => { if (el.textContent === msg) el.textContent = ''; }, 2500);
+}
+
+// Today → now; a past date (picked in the note's date field) → a sensible
+// default time for the set, so a forgotten evening can still be logged.
+function _suppTakenAt(kind) {
+  const date = _suppDate || journalToday();
+  if (date === journalToday()) return _localNowInput();
+  return `${date}T${SUPP_PAST_TIMES[kind] || '12:00'}`;
+}
+
+async function loadSupplements(date) {
+  if (!document.getElementById('supp-card') || !date) return;
+  _suppDate = date;
+  try {
+    const res = await fetch(withUser(`/api/supplements?start=${date}&end=${date}`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (_suppDate !== date) return; // a newer date was picked meanwhile
+    _suppEntries = data.supplements || [];
+  } catch (e) {
+    _suppEntries = [];
+    _suppStatus('Could not load supplements', true);
+  }
+  renderSupplements();
+}
+
+function renderSupplements() {
+  const sets = _suppSets();
+  const takenBy = {};
+  for (const e of _suppEntries) takenBy[e.name.toLowerCase()] = e; // latest wins
+  for (const kind of ['morning', 'night']) {
+    const btn = document.querySelector(`.supp-preset[data-preset="${kind}"]`);
+    const sub = document.getElementById(`supp-sub-${kind}`);
+    if (!btn || !sub) continue;
+    const names = sets[kind] || [];
+    const taken = names.filter(n => takenBy[n.toLowerCase()]);
+    const done = names.length > 0 && taken.length === names.length;
+    btn.classList.toggle('done', done);
+    btn.setAttribute('aria-pressed', done ? 'true' : 'false');
+    if (!names.length) sub.textContent = 'Tap Edit to add';
+    else if (done) sub.textContent = `✓ Logged ${taken.map(n => takenBy[n.toLowerCase()].taken_at).sort().pop().slice(11, 16)}`;
+    else sub.textContent = names.join(' · ');
+  }
+  const chips = document.getElementById('supp-chips');
+  if (!chips) return;
+  const all = [];
+  for (const n of [...(sets.morning || []), ...(sets.night || []), ..._suppEntries.map(e => e.name)]) {
+    if (!all.some(x => x.toLowerCase() === n.toLowerCase())) all.push(n);
+  }
+  chips.innerHTML = all.map(n => {
+    const t = takenBy[n.toLowerCase()];
+    return t
+      ? `<span class="meal-chip supp-chip taken">✓ ${escapeHtml(n)} <small>${escapeHtml(t.taken_at.slice(11, 16))}</small>` +
+        `<button type="button" class="supp-undo" data-id="${t.id}" aria-label="Undo ${escapeHtml(n)}" title="Undo">✕</button></span>`
+      : `<button type="button" class="meal-chip supp-chip" data-name="${escapeHtml(n)}" title="Log ${escapeHtml(n)} now">+ ${escapeHtml(n)}</button>`;
+  }).join('');
+}
+
+async function logSupplements(names, kind) {
+  if (!names.length) return;
+  try {
+    const res = await fetch('/api/supplements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: activeUser, names, taken_at: _suppTakenAt(kind) }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
+    _suppStatus(names.length > 1 ? `Logged ${names.length} supplements` : `Logged ${names[0]}`);
+    await loadSupplements(_suppDate);
+  } catch (e) {
+    _suppStatus(`Could not log: ${e.message}`, true);
+  }
+}
+
+async function undoSupplement(id) {
+  try {
+    const res = await fetch(withUser(`/api/supplements/${id}`), { method: 'DELETE' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    _suppStatus('Removed');
+    await loadSupplements(_suppDate);
+  } catch (e) {
+    _suppStatus('Could not remove', true);
+  }
+}
+
+(function initSupplements() {
+  const card = document.getElementById('supp-card');
+  if (!card) return;
+  card.querySelectorAll('.supp-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.preset;
+      const taken = new Set(_suppEntries.map(e => e.name.toLowerCase()));
+      // Only what's not logged yet, so a second tap never double-logs.
+      const todo = (_suppSets()[kind] || []).filter(n => !taken.has(n.toLowerCase()));
+      if (!todo.length) { _suppStatus('Already logged — tap ✕ on a chip to undo'); return; }
+      logSupplements(todo, kind);
+    });
+  });
+  document.getElementById('supp-chips')?.addEventListener('click', ev => {
+    const undo = ev.target.closest('.supp-undo');
+    if (undo) { undoSupplement(undo.dataset.id); return; }
+    const chip = ev.target.closest('button.supp-chip[data-name]');
+    if (chip) {
+      const sets = _suppSets();
+      const kind = (sets.night || []).some(n => n.toLowerCase() === chip.dataset.name.toLowerCase()) ? 'night' : 'morning';
+      logSupplements([chip.dataset.name], kind);
+    }
+  });
+  const toggle = document.getElementById('supp-edit-toggle');
+  const edit = document.getElementById('supp-edit');
+  toggle?.addEventListener('click', () => {
+    const open = edit.hidden;
+    edit.hidden = !open;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.textContent = open ? 'Done' : 'Edit';
+    if (open) {
+      const sets = _suppSets();
+      document.getElementById('supp-edit-morning').value = (sets.morning || []).join(', ');
+      document.getElementById('supp-edit-night').value = (sets.night || []).join(', ');
+    }
+  });
+  document.getElementById('supp-edit-save')?.addEventListener('click', () => {
+    const parse = id => (document.getElementById(id).value || '')
+      .split(',').map(x => x.trim()).filter(Boolean).slice(0, 12);
+    localStorage.setItem(_suppSetsKey(), JSON.stringify({
+      morning: parse('supp-edit-morning'), night: parse('supp-edit-night'),
+    }));
+    edit.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.textContent = 'Edit';
+    _suppStatus('Sets saved');
+    renderSupplements();
+  });
+})();
+
 async function loadJournalNote(date) {
   const ta = document.getElementById('journal-text');
+  loadSupplements(date);
   if (!ta || !date) return;
   try {
     const res = await fetch(withUser(`/api/notes?start=${date}&end=${date}`), { cache: 'no-store' });
