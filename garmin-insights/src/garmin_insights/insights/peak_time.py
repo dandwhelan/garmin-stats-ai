@@ -209,12 +209,32 @@ def _load_glucose_stability(db_path: str, start: str, end: str) -> pd.DataFrame:
     return agg[cols]
 
 
+# Garmin records stress as -2 ("too active") during a workout, which is
+# already discarded, but it reads high for a while afterwards as heart rate
+# settles — that is exertion, not an energy slump. Drop this long after each
+# recorded activity (plus the activity itself, in case a device does report it).
+_POST_ACTIVITY_MASK_MIN = 30
+
+
+def _activity_mask_windows(db_path: str, start: str, end: str) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Local-naive (start, end + mask) windows around recorded activities."""
+    from garmin_insights.insights import meals  # local import: meals is heavier
+
+    pad = pd.Timedelta(minutes=_POST_ACTIVITY_MASK_MIN)
+    try:
+        return [(a, b + pad) for a, b in meals._activity_windows(db_path, start, end)]
+    except Exception as exc:
+        logger.debug("peak_time: activity windows unavailable: %s", exc)
+        return []
+
+
 def _load_garmin_intraday(
     db_path: str,
     table: str,
     column: str,
     start: str,
     end: str,
+    exclude_windows: list[tuple[pd.Timestamp, pd.Timestamp]] | None = None,
 ) -> pd.DataFrame:
     cols = ["day", "hour", "value"]
     lo, hi_excl = _widened_date_bounds(start, end)
@@ -244,6 +264,11 @@ def _load_garmin_intraday(
     day = local.strftime("%Y-%m-%d")
     hour = local.hour
     in_window = (day >= start) & (day <= end) & (hour >= _HOUR_START) & (hour <= _HOUR_END)
+    if exclude_windows:
+        masked = np.zeros(len(local), dtype=bool)
+        for a, b in exclude_windows:
+            masked |= (local >= a) & (local <= b)
+        in_window = in_window & ~masked
     if not in_window.any():
         return pd.DataFrame(columns=cols)
 
@@ -324,7 +349,8 @@ def compute_peak_time_profile(db_path: str, start: str, end: str) -> dict[str, A
         "checkin_energy": _load_checkin_energy(db_path, start, end),
         "glucose_stability": _load_glucose_stability(db_path, start, end),
         "stress": _load_garmin_intraday(
-            db_path, "stress_intraday", "stress_level", start, end
+            db_path, "stress_intraday", "stress_level", start, end,
+            exclude_windows=_activity_mask_windows(db_path, start, end),
         ),
         "body_battery": _load_garmin_intraday(
             db_path, "body_battery_intraday", "body_battery_level", start, end

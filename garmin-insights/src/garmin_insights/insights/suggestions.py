@@ -558,9 +558,11 @@ def resolve_meal_behavior_dates(
     m_swap = re.match(r"^(?:swap|avoid)\s*:\s*(.+)$", spec_lower)
     if m_swap:
         needle = m_swap.group(1).strip()
+        needle_key = meals.food_key(needle)
         for d, day_meals in by_date.items():
             appeared = any(
                 needle in str(x.get("description") or "").lower()
+                or meals.food_key(x.get("description") or "") == needle_key
                 or any(needle in t for t in _meal_tags_lower(x))
                 for x in day_meals
             )
@@ -811,9 +813,9 @@ def generate_suggestions(
 
         worst = max(flagged_foods, key=_severity)
         food_name = worst["description"]
-        food_key = food_name.strip().lower()
-        food_meals = [m for m in clean_meals if m["description"].strip().lower() == food_key]
-        other_meals = [m for m in clean_meals if m["description"].strip().lower() != food_key]
+        food_key = meals.food_key(food_name)
+        food_meals = [m for m in clean_meals if meals.food_key(m["description"]) == food_key]
+        other_meals = [m for m in clean_meals if meals.food_key(m["description"]) != food_key]
 
         use_dip = (
             worst.get("median_dip_mmol") is not None
@@ -837,7 +839,7 @@ def generate_suggestions(
         eff_score = min(3.0, abs(d_val)) if d_val is not None else min(3.0, _severity(worst))
 
         energy_note = ""
-        other_all_meals = [m for m in all_meals if m["description"].strip().lower() != food_key]
+        other_all_meals = [m for m in all_meals if meals.food_key(m["description"]) != food_key]
         food_energy = _checkin_energy_for_meals(checkins, food_meals)
         other_energy = _checkin_energy_for_meals(checkins, other_all_meals)
         if food_energy and other_energy and np.mean(food_energy) < np.mean(other_energy):
@@ -873,7 +875,7 @@ def generate_suggestions(
             protocol={
                 "name": f"swap-{_slug(food_name)}",
                 "hypothesis": f"Swapping '{food_name}' for a steadier option lowers glucose variability.",
-                "behavior": f"swap:{food_key}",
+                "behavior": f"swap:{food_name.strip().lower()}",
                 "source": "meals",
                 "arms": [f"Days without {food_name}", f"Days eating {food_name}"],
                 "days": 14,
@@ -897,7 +899,11 @@ def generate_suggestions(
             continue
         tags = _meal_tags_lower(m)
         t0 = pd.Timestamp(m["eaten_at"])
-        is_walk = ("walked after" in tags) or _has_post_meal_walk_activity(t0, activities)
+        is_walk = (
+            ("walked after" in tags)
+            or bool(m.get("walked_after"))  # ≥1000 steps in the hour after (Garmin steps)
+            or _has_post_meal_walk_activity(t0, activities)
+        )
         if is_walk:
             walked_meals.append(m)
         elif "exercise" not in flags:
@@ -1145,6 +1151,21 @@ def _predict_ridge(
     return Xd @ w
 
 
+def _cv_mae_baseline(y: np.ndarray, k: int = 5) -> float:
+    """Cross-validated MAE of always predicting the training-fold median — the
+    "just guess your usual rise" yardstick the model has to beat. Same folds
+    as ``_cv_mae_ridge``."""
+    n = len(y)
+    folds = min(k, n)
+    order = np.random.default_rng(42).permutation(n)
+    fold_ids = np.arange(n) % folds
+    errs = [
+        np.abs(y[order[fold_ids == f]] - float(np.median(y[order[fold_ids != f]])))
+        for f in range(folds)
+    ]
+    return float(np.mean(np.concatenate(errs)))
+
+
 def _cv_mae_ridge(X: np.ndarray, y: np.ndarray, k: int = 5, alpha: float = 1.0) -> float:
     """Deterministic k-fold cross-validated MAE (no standardisation leakage)."""
     n = len(y)
@@ -1219,10 +1240,9 @@ def fit_and_predict_meal_response(
                 sleep_sc = summaries[d_key]["sleepScore"]
             else:
                 sleep_sc = sleep_median
-        if "walked_after" in m and m["walked_after"] is not None:
-            walked = 1.0 if bool(m["walked_after"]) else 0.0
-        else:
-            walked = 1.0 if "walked after" in _meal_tags_lower(m) else 0.0
+        # Either signal counts: Garmin steps (≥1000 in the hour after) or the
+        # user's own "walked after" tag — steps can miss a walk without the watch.
+        walked = 1.0 if (bool(m.get("walked_after")) or "walked after" in _meal_tags_lower(m)) else 0.0
         return np.array([
             float(m.get("carbs_g") or 0.0),
             float(m.get("sugar_g") or 0.0),
@@ -1239,6 +1259,7 @@ def fit_and_predict_meal_response(
 
     w_rise, mu_rise, sig_rise = _fit_ridge(X, y_rise, alpha=1.0)
     rise_mae = _cv_mae_ridge(X, y_rise, k=5, alpha=1.0)
+    rise_baseline_mae = _cv_mae_baseline(y_rise, k=5)
 
     dip_mask = np.array(["dip_mmol" in m["response"] for m in eligible], dtype=bool)
     n_dip = int(dip_mask.sum())
@@ -1258,6 +1279,10 @@ def fit_and_predict_meal_response(
         "n_meals": n,
         "features": list(_FEATURE_NAMES),
         "rise_cv_mae_mmol": round(rise_mae, 2),
+        # Error of always guessing the median rise; when the model is not
+        # clearly better, its predictions add nothing over "your usual".
+        "rise_baseline_mae_mmol": round(rise_baseline_mae, 2),
+        "beats_baseline": bool(rise_mae < 0.95 * rise_baseline_mae),
         "dip_cv_mae_mmol": round(dip_mae, 2) if dip_mae is not None else None,
         "dip_n_meals": n_dip,
         "feature_weights": {
@@ -1277,6 +1302,8 @@ def fit_and_predict_meal_response(
             "predicted_dip_mmol": round(pred_dip, 2) if pred_dip is not None else None,
             "is_prediction": True,
             "model_mae_mmol": round(rise_mae, 2),
+            "baseline_mae_mmol": round(rise_baseline_mae, 2),
+            "beats_baseline": bool(rise_mae < 0.95 * rise_baseline_mae),
             "dip_model_mae_mmol": round(dip_mae, 2) if dip_mae is not None else None,
         }
 

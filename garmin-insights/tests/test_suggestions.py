@@ -452,6 +452,11 @@ def test_meal_response_model_fits_and_predicts(tmp_path):
     # 15-min step keeps seeding fast while still giving full 2h + 2-4h dip coverage
     _seed_day_curve(db, start_dt, days=20, spikes=spikes, step_min=15)
 
+    base = suggestions.fit_and_predict_meal_response(db)
+    assert base["rise_baseline_mae_mmol"] > 0
+    # The synthetic data is driven by carbs/fibre, so the model must beat guessing.
+    assert base["beats_baseline"] is True and base["rise_cv_mae_mmol"] < base["rise_baseline_mae_mmol"]
+
     res_hi = suggestions.fit_and_predict_meal_response(
         db,
         target_meal={
@@ -554,3 +559,12 @@ def test_cycle_glucose_context_female_follicular_vs_luteal(tmp_path):
     assert cmp["meal_rise_delta_mmol"] > 0.7
     assert "physiology" in cmp["summary"].lower()
     assert "diagnos" not in cmp["summary"].lower()
+
+
+def test_swap_spec_matches_description_variants(tmp_path):
+    db = str(tmp_path / "swap.db")
+    _log_meal(db, datetime(2026, 11, 1, 12, 0), "White rice & chicken")
+    _log_meal(db, datetime(2026, 11, 2, 12, 0), "chicken with white rice")
+    _log_meal(db, datetime(2026, 11, 3, 12, 0), "Salad")
+    on, elig = suggestions.resolve_meal_behavior_dates(db, "swap:white rice & chicken", "2026-11-01", "2026-11-03")
+    assert on == {"2026-11-03"}  # only the day the food was NOT eaten
