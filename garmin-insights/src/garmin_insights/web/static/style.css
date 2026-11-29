@@ -1266,7 +1266,9 @@ input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.6); cur
   pointer-events: none;
   transition: transform 0.18s ease, opacity 0.18s ease;
 }
-.chat-drawer.open { transform: translateY(0); opacity: 1; pointer-events: auto; }
+/* Above the sticky header (z 100) so the header never covers the drawer's
+   title bar on phones; below tooltips (600+). */
+.chat-drawer.open { transform: translateY(0); opacity: 1; pointer-events: auto; z-index: 110; }
 
 .chat-drawer-header {
   display: flex;
@@ -1307,6 +1309,9 @@ input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.6); cur
     bottom: 0;
     width: 100vw;
     height: 85vh;
+    /* dvh tracks the mobile browser's URL bar, so the drawer's top edge
+       stays on screen instead of sliding under it. */
+    height: 85dvh;
     border-radius: 14px 14px 0 0;
   }
   .chat-launcher { right: 16px; bottom: 16px; }
@@ -2823,4 +2828,16 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   .meal-row label, .meal-row .meal-desc { width: 100%; flex: none; }
   .glucose-import .journal-actions { flex-wrap: wrap; }
   .meal-row input { width: 100%; }
+}
+
+/* ---- Chat drawer on phones (kept last so it wins over the base chat rules) ---- */
+@media (max-width: 560px) {
+  /* Text box gets the full width on its own row; the tools and Send sit
+     underneath, so typing (and the placeholder) are never squeezed. */
+  .chat-footer { flex-wrap: wrap; gap: 8px; padding: 10px 0 12px; }
+  #chat-input { order: -1; flex: 1 1 100%; min-height: 44px; }
+  .chat-footer .send-btn { margin-left: auto; min-height: 40px; }
+  .chat-footer .reset-btn { min-height: 40px; min-width: 40px; }
+  /* Suggestion chips can't push the input off screen. */
+  .chat-chips { max-height: 30vh; overflow-y: auto; }
 }
