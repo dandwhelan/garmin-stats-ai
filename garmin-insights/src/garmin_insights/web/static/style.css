@@ -2841,3 +2841,17 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   /* Suggestion chips can't push the input off screen. */
   .chat-chips { max-height: 30vh; overflow-y: auto; }
 }
+
+/* Language toggle shares the theme button's look; text instead of an icon. */
+.lang-btn { font-size: 0.78rem; font-weight: 600; min-width: 32px; }
+
+/* Chinese UI: the display/body web fonts have no CJK glyphs, so name the
+   common system Chinese fonts before the generic fallback. */
+:root:lang(zh-CN) body,
+:root:lang(zh-CN) button,
+:root:lang(zh-CN) input,
+:root:lang(zh-CN) textarea,
+:root:lang(zh-CN) select {
+  font-family: "Lexend", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Noto Sans CJK SC",
+    "Microsoft YaHei", "WenQuanYi Micro Hei", system-ui, sans-serif;
+}
