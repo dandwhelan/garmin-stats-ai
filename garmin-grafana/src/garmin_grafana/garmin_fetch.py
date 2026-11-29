@@ -942,6 +942,12 @@ if __name__ == "__main__":
                     last_influxdb_sync_time_UTC = last_watch_sync_time_UTC
                 else:
                     logging.info(f"No new data found : DB sync={last_influxdb_sync_time_UTC} UTC, watch upload={last_watch_sync_time_UTC} UTC")
+                    # Poll CGM every cycle even when the Garmin watch hasn't synced yet.
+                    try:
+                        from garmin_grafana.glucose_fetch import fetch_from_env as glucose_fetch_from_env
+                        glucose_fetch_from_env()
+                    except Exception as glucose_err:
+                        logging.warning(f"glucose fetch failed (non-fatal): {glucose_err}")
             except GarminConnectAuthenticationError as err:
                 logging.error(f"Authentication error in main loop ({err}) - attempting re-login")
                 try:

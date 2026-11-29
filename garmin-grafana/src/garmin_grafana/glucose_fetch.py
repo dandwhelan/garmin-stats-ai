@@ -107,12 +107,18 @@ def parse_entries(payload: Any) -> list[dict[str, Any]]:
                 ts = None
         if ts is None:
             continue
+        sensor_id = e.get("sensor") or e.get("serial")
+        if not sensor_id and isinstance(e.get("_id"), str) and "#" in e["_id"]:
+            # Juggluco / JugglucoNG encode the Libre serial in _id, e.g. "301URWEU3CM#87".
+            prefix = e["_id"].split("#", 1)[0].strip()
+            if prefix:
+                sensor_id = prefix
         rows.append({
             "time": ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "mg_dl": sgv,
             "trend": e.get("direction"),
             "device": e.get("device"),
-            "sensor_id": e.get("sensor") or e.get("serial"),
+            "sensor_id": sensor_id,
         })
     return rows
 

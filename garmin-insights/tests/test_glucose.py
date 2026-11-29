@@ -342,3 +342,31 @@ def test_api_glucose_import_rejects_bad_csv(api_client):
 
 def test_api_glucose_unavailable(api_client):
     assert api_client.get("/api/glucose?user=default").json()["available"] is False
+
+
+def test_juggluco_ng_real_payload_extracts_sensor_id_and_handles_empty():
+    from garmin_grafana.glucose_fetch import parse_entries
+
+    # Empty warm-up response from JugglucoNG is {} rather than [].
+    assert parse_entries({}) == []
+
+    sample = [
+        {
+            "_id": "301URWEU3CM#87",
+            "device": "Juggluco",
+            "dateString": "2026-11-29T09:39:06.000+00:00",
+            "date": 1795945146000,
+            "sgv": 108,
+            "direction": "Flat",
+            "type": "sgv",
+            "units_hint": "mmol",
+        }
+    ]
+    rows = parse_entries(sample)
+    assert len(rows) == 1
+    assert rows[0]["sensor_id"] == "301URWEU3CM"
+    assert rows[0]["mg_dl"] == 108.0
+    assert rows[0]["trend"] == "Flat"
+    assert rows[0]["device"] == "Juggluco"
+    assert rows[0]["time"] == "2026-11-29T09:39:06Z"
+
