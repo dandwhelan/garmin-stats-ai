@@ -2758,7 +2758,7 @@ function _syncCheckinReadouts() {
 }
 
 function setJournalSubtab(tabId) {
-  const valid = ['notes', 'experiment', 'glucose', 'weighin'];
+  const valid = ['notes', 'experiment', 'food', 'glucose', 'weighin'];
   const id = valid.includes(tabId) ? tabId : 'notes';
   document.querySelectorAll('#journal-subtabs .journal-subtab').forEach(btn => {
     const on = btn.dataset.jtab === id;
@@ -2771,6 +2771,7 @@ function setJournalSubtab(tabId) {
     panel.classList.toggle('active', on);
   });
   localStorage.setItem('journal-subtab', id);
+  if (id === 'food' && document.getElementById('tab-journal')?.classList.contains('active')) loadFood();
 }
 
 (function initJournalSubtabs() {
@@ -3100,6 +3101,7 @@ async function saveMeal() {
     document.getElementById('meal-time').value = keepTime;
     loadMealLog();
     loadCheckins();
+    if (_foodInit) loadFood();
   } catch (e) {
     _mealStatus(`Save failed: ${e.message}`);
   }
@@ -6979,6 +6981,7 @@ function ensureJournalTab() {
   if (dateEl) loadJournalNote(dateEl.value);
   loadJournalRecent();
   renderJournalCalendar();
+  if (localStorage.getItem('journal-subtab') === 'food') loadFood();
 }
 
 function journalSetStatus(msg, isError) {
@@ -7822,4 +7825,201 @@ async function loadJournalRecent() {
   } catch (e) {
     list.innerHTML = '';
   }
+}
+
+// ---- Journal → Food: the day's meals vs targets + plants per week ----
+const FOOD_BARS = [
+  ['protein_g', 'Protein'], ['fibre_g', 'Fibre'], ['carbs_g', 'Carbs'],
+  ['fat_g', 'Fat'], ['sugar_g', 'Sugars'],
+];
+const PLANT_CATS = {
+  vegetable: { label: 'Vegetables', color: '#34d399' },
+  fruit: { label: 'Fruit', color: '#f87171' },
+  wholegrain: { label: 'Wholegrains', color: '#fbbf24' },
+  legume: { label: 'Beans & pulses', color: '#a78bfa' },
+  nut_seed: { label: 'Nuts & seeds', color: '#f472b6' },
+  herb_spice: { label: 'Herbs & spices', color: '#38bdf8' },
+};
+let _foodInit = false;
+let _foodDate = null;
+
+function _esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function _fmtNum(v, unit) {
+  const n = unit === 'kcal' ? Math.round(v).toLocaleString() : (Math.round(v * 10) / 10).toString();
+  return unit === 'kcal' ? n : `${n} g`;
+}
+
+// good / warn / over / progress — "progress" = still building towards it.
+function _foodStatus(kind, v, t) {
+  if (!t) return 'progress';
+  if (kind === 'min') return v >= t ? 'good' : 'progress';
+  if (kind === 'max') return v > t ? 'over' : (v > 0.85 * t ? 'warn' : 'good');
+  if (v > 1.1 * t) return 'over';
+  return v >= 0.9 * t ? 'good' : 'progress';
+}
+
+function _foodRemaining(kind, v, t, unit) {
+  const diff = t - v;
+  if (kind === 'min') return diff <= 0 ? '✓ reached' : `${_fmtNum(diff, unit)} to go`;
+  if (kind === 'max') return diff < 0 ? `${_fmtNum(-diff, unit)} over` : `${_fmtNum(diff, unit)} left`;
+  if (v > 1.1 * t) return `${_fmtNum(-diff, unit)} over`;
+  return diff <= 0 ? '✓ on target' : `${_fmtNum(diff, unit)} to go`;
+}
+
+function _foodBar(label, v, tgt) {
+  const t = tgt.value, kind = tgt.kind, unit = tgt.unit;
+  const scale = Math.max(t * 1.2, v) || 1;
+  const fill = Math.min(100, (v / scale) * 100);
+  const mark = (t / scale) * 100;
+  const sym = kind === 'min' ? '≥' : kind === 'max' ? '≤' : '~';
+  const st = _foodStatus(kind, v, t);
+  return `<div class="food-bar-row" title="${_esc(tgt.source)}">
+    <div class="food-bar-label"><b>${_esc(label)}</b><span>${_fmtNum(v, unit)} <small>/ ${sym}${_fmtNum(t, unit)}</small></span></div>
+    <div class="food-track"><div class="food-fill ${st}" style="width:${fill}%"></div><div class="food-mark" style="left:${mark}%"></div></div>
+    <div class="food-bar-foot ${st}">${_foodRemaining(kind, v, t, unit)}</div>
+  </div>`;
+}
+
+function _foodShiftDate(days) {
+  const el = document.getElementById('food-date');
+  if (!el?.value) return;
+  const d = new Date(`${el.value}T12:00:00`);
+  d.setDate(d.getDate() + days);
+  const iso = d.toISOString().slice(0, 10);
+  if (iso > journalToday()) return;
+  el.value = iso;
+  loadFood();
+}
+
+function initFoodTab() {
+  if (_foodInit) return;
+  const el = document.getElementById('food-date');
+  if (!el) return;
+  el.value = journalToday();
+  el.max = journalToday();
+  el.addEventListener('change', loadFood);
+  document.getElementById('food-prev')?.addEventListener('click', () => _foodShiftDate(-1));
+  document.getElementById('food-next')?.addEventListener('click', () => _foodShiftDate(1));
+  _foodInit = true;
+}
+
+async function loadFood() {
+  initFoodTab();
+  const el = document.getElementById('food-date');
+  if (!el) return;
+  const day = el.value || journalToday();
+  _foodDate = day;
+  document.getElementById('food-next').disabled = day >= journalToday();
+  try {
+    const res = await fetch(withUser(`/api/nutrition?date=${day}`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (_foodDate !== day) return;
+    renderFood(data);
+  } catch (e) {
+    document.getElementById('food-kcal').innerHTML = `<span class="journal-hint">Could not load food (${_esc(e.message)}).</span>`;
+  }
+}
+
+function renderFood(data) {
+  const t = data.targets || {}, tot = data.totals || {}, meals = data.meals || [];
+  const kcalT = t.kcal || { value: 0, kind: 'target', unit: 'kcal' };
+  const kcal = tot.kcal || 0;
+  const kst = _foodStatus('target', kcal, kcalT.value);
+  const kFill = Math.min(100, kcalT.value ? (kcal / Math.max(kcalT.value * 1.2, kcal)) * 100 : 0);
+  const kMark = kcalT.value ? (kcalT.value / Math.max(kcalT.value * 1.2, kcal)) * 100 : 0;
+  document.getElementById('food-kcal').innerHTML = meals.length ? `
+    <div class="food-kcal-top"><span class="food-kcal-num">${Math.round(kcal).toLocaleString()}</span>
+      <span class="food-kcal-of">/ ${Math.round(kcalT.value).toLocaleString()} kcal</span>
+      <span class="food-bar-foot ${kst}">${_foodRemaining('target', kcal, kcalT.value, 'kcal')}</span></div>
+    <div class="food-track food-track-lg" title="${_esc(kcalT.source)}"><div class="food-fill ${kst}" style="width:${kFill}%"></div><div class="food-mark" style="left:${kMark}%"></div></div>`
+    : `<span class="journal-hint">No meals logged for this day yet — log one under 🧪 Glucose Experiment → Log a Meal.</span>`;
+  document.getElementById('food-bars').innerHTML = meals.length
+    ? FOOD_BARS.filter(([k]) => t[k]).map(([k, label]) => _foodBar(label, tot[k] || 0, t[k])).join('') : '';
+
+  const miss = data.missing || {};
+  const missBits = [['kcal', 'calories'], ['protein_g', 'protein'], ['fibre_g', 'fibre'], ['carbs_g', 'carbs'], ['sugar_g', 'sugars'], ['fat_g', 'fat']]
+    .filter(([k]) => miss[k]).map(([k, w]) => `${miss[k]} without ${w}`);
+  const missEl = document.getElementById('food-missing');
+  missEl.hidden = !missBits.length;
+  missEl.textContent = missBits.length ? `Totals may read low: ${missBits.join(', ')}.` : '';
+
+  document.getElementById('food-meals').innerHTML = meals.map(m => {
+    const bits = [];
+    if (m.kcal != null) bits.push(`${Math.round(m.kcal)} kcal`);
+    if (m.protein_g != null) bits.push(`${m.protein_g} g protein`);
+    if (m.fibre_g != null) bits.push(`${m.fibre_g} g fibre`);
+    if (m.carbs_g != null) bits.push(`${m.carbs_g} g carbs`);
+    const plants = (m.plants || []).map(p => `<span class="plant-chip sm">${_esc(p)}</span>`).join('');
+    return `<div class="food-meal"><span class="food-meal-time">${_esc(m.time)}</span>
+      <div class="food-meal-body"><div class="food-meal-desc">${_esc(m.description)}</div>
+      <div class="food-meal-macros">${bits.join(' · ')}</div>${plants ? `<div class="food-meal-plants">${plants}</div>` : ''}</div></div>`;
+  }).join('');
+
+  const g = data.garmin_goal;
+  document.getElementById('food-source').textContent = g
+    ? `Calorie target from your Garmin Connect nutrition goal (${Math.round(g.calories || 0).toLocaleString()} kcal${g.adjusted ? `, ${Math.round(g.adjusted).toLocaleString()} with today's activity` : ''}).`
+    : 'Calorie target: UK average requirement (no Garmin Connect nutrition goal found).';
+
+  renderPlants(data.plants || {});
+}
+
+function renderPlants(p) {
+  const wk = p.this_week || { points: 0, count: 0, items: [] };
+  const target = p.target_points || 30;
+  const pct = Math.min(100, (wk.points / target) * 100);
+  const st = wk.points >= target ? 'good' : 'progress';
+  document.getElementById('plants-score').innerHTML = `
+    <div class="food-kcal-top"><span class="food-kcal-num">${wk.points}</span>
+      <span class="food-kcal-of">/ ${target} points</span>
+      <span class="food-bar-foot ${st}">${wk.count} plant${wk.count === 1 ? '' : 's'} · ${wk.points >= target ? '✓ goal reached' : `${Math.round((target - wk.points) * 4) / 4} to go`}</span></div>
+    <div class="food-track food-track-lg"><div class="food-fill ${st}" style="width:${pct}%"></div></div>`;
+  const byCat = {};
+  for (const it of wk.items || []) (byCat[it.category] ||= []).push(it.name);
+  document.getElementById('plants-chips').innerHTML = Object.keys(PLANT_CATS).filter(c => byCat[c]).map(c =>
+    `<div class="plants-cat"><span class="plants-cat-label"><i style="background:${tc(PLANT_CATS[c].color)}"></i>${PLANT_CATS[c].label}</span>${byCat[c].map(n => `<span class="plant-chip">${_esc(n)}</span>`).join('')}</div>`
+  ).join('') || '<span class="journal-hint">No plants found in this week\'s meals yet.</span>';
+
+  const weeks = p.weeks || [];
+  const canvas = document.getElementById('plants-chart');
+  destroyAux('plantsWeekly');
+  if (!canvas || !weeks.length || typeof Chart === 'undefined') return;
+  const hsp = p.herb_spice_points ?? 0.25;
+  const thisWeek = (document.documentElement.lang || '').startsWith('zh') ? '本周' : 'This week';
+  const labels = weeks.map((w, i) => i === weeks.length - 1 ? thisWeek
+    : new Date(`${w.start}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }));
+  const datasets = Object.entries(PLANT_CATS).map(([c, meta]) => ({
+    type: 'bar', label: meta.label, stack: 'plants',
+    data: weeks.map(w => (w.by_category?.[c] || 0) * (c === 'herb_spice' ? hsp : 1)),
+    backgroundColor: tc(meta.color), borderRadius: 3, maxBarThickness: 34,
+  }));
+  datasets.push({
+    type: 'line', label: `Goal (${target})`, data: weeks.map(() => target),
+    borderColor: tc('#8892a4'), borderDash: [5, 4], borderWidth: 1.5, pointRadius: 0, fill: false,
+  });
+  auxCharts.plantsWeekly = new Chart(canvas, {
+    data: { labels, datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { position: 'bottom', labels: { color: tc('#8892a4'), boxWidth: 10, font: { size: 11 } } },
+        tooltip: {
+          callbacks: {
+            footer: items => {
+              const w = weeks[items[0].dataIndex];
+              return w ? `${w.points} points · ${w.count} plants · ${w.days_logged} day(s) logged` : '';
+            },
+          },
+        },
+      },
+      scales: {
+        x: { stacked: true, ticks: { color: tc('#8892a4'), maxRotation: 0, autoSkip: true, font: { size: 10 } }, grid: { display: false } },
+        y: { stacked: true, beginAtZero: true, suggestedMax: target + 5, ticks: { color: tc('#8892a4') }, grid: { color: tc('#2e3350') },
+             title: { display: true, text: 'Plant points', color: tc('#8892a4') } },
+      },
+    },
+  });
 }

@@ -1440,6 +1440,79 @@ async def supplements_delete(supplement_id: int, user: str = Query(default="defa
     return {"deleted": True, "id": supplement_id}
 
 
+# Garmin Connect nutrition goal per (user, day): a token login costs ~1-2 s,
+# so successes are kept 30 min (the activity-adjusted goal moves slowly) and
+# failures 10 min (no Connect+ / Garmin unreachable never slows every load).
+_GARMIN_GOAL_CACHE: dict[tuple[str, str], tuple[float, dict | None]] = {}
+_GARMIN_GOAL_TTL_OK = 1800
+_GARMIN_GOAL_TTL_FAIL = 600
+
+
+def _garmin_goal_cached(user: str, user_settings, day: str) -> dict | None:
+    from garmin_insights.insights import nutrition
+
+    key = (user, day)
+    now = time.time()
+    hit = _GARMIN_GOAL_CACHE.get(key)
+    if hit:
+        ttl = _GARMIN_GOAL_TTL_OK if hit[1] else _GARMIN_GOAL_TTL_FAIL
+        if now - hit[0] < ttl:
+            return hit[1]
+    goal = None
+    token_dir = getattr(user_settings, "token_dir", "")
+    if token_dir and os.path.isdir(os.path.expanduser(token_dir)):
+        try:
+            goal = nutrition.fetch_garmin_goal(
+                token_dir, getattr(user_settings, "garminconnect_email", ""), day)
+        except Exception as ex:  # no Connect+, expired tokens, offline...
+            logger.info("Garmin nutrition goal unavailable for %s: %s", user, ex)
+    _GARMIN_GOAL_CACHE[key] = (now, goal)
+    return goal
+
+
+def _latest_weight_kg(bundle, day: str) -> float | None:
+    try:
+        start = (datetime.strptime(day, "%Y-%m-%d") - timedelta(days=90)).strftime("%Y-%m-%d")
+        rows = bundle.agent._memory.get_daily_summaries_range(start, day) or []
+    except Exception:
+        return None
+    for r in reversed(rows):
+        w = r.get("weight_kg")
+        if isinstance(w, (int, float)) and w > 0:
+            return float(w)
+    return None
+
+
+@app.get("/api/nutrition")
+async def nutrition_review(
+    user: str = Query(default="default"),
+    date: str | None = Query(default=None),
+    weeks: int = Query(default=8, ge=1, le=26),
+):
+    """Journal → Food: the day's meals added up against daily targets, plus
+    plant diversity per Monday–Sunday week (30-plants-a-week guideline)."""
+    from garmin_insights.insights import nutrition
+
+    bundle = await _require_user(user)
+    day = date or datetime.now().strftime("%Y-%m-%d")
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
+    user_settings = getattr(bundle.agent, "_settings", None) or get_settings().settings_for_user(user)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    goal = await loop.run_in_executor(None, _garmin_goal_cached, user, user_settings, day)
+    weight = await loop.run_in_executor(None, _latest_weight_kg, bundle, day)
+    sex = getattr(user_settings, "biological_sex", "") or ""
+    try:
+        return await loop.run_in_executor(None, lambda: nutrition.review(
+            db, day, sex=sex, weight_kg=weight, garmin_goal=goal, weeks=weeks))
+    except Exception as ex:
+        logger.exception("Nutrition review failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
 @app.get("/api/peak-time")
 async def peak_time_profile(
     user: str = Query(default="default"),

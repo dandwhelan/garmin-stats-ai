@@ -2855,3 +2855,56 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   font-family: "Lexend", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Noto Sans CJK SC",
     "Microsoft YaHei", "WenQuanYi Micro Hei", system-ui, sans-serif;
 }
+
+/* ---- Journal → Food (daily totals vs targets, plants per week) ---- */
+.food-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.food-head h2 { margin: 0; }
+.food-date-nav { display: flex; align-items: center; gap: 6px; }
+.food-date-nav input[type="date"] { min-width: 0; }
+.food-nav-btn { padding: 6px 12px; min-width: 38px; font-size: 1.05rem; line-height: 1; }
+.food-nav-btn:disabled { opacity: 0.4; cursor: default; }
+.food-kcal { margin-bottom: 18px; }
+.food-kcal-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.food-kcal-num { font-family: var(--font-display); font-size: 2rem; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.food-kcal-of { color: var(--muted); font-size: 0.9rem; }
+.food-kcal-top .food-bar-foot { margin-left: auto; }
+.food-bars { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 22px; }
+.food-bar-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 0.86rem; margin-bottom: 5px; }
+.food-bar-label span { font-variant-numeric: tabular-nums; }
+.food-bar-label small { color: var(--muted); }
+.food-track { position: relative; height: 10px; border-radius: 999px; background: var(--surface2); overflow: visible; }
+.food-track-lg { height: 14px; }
+.food-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.4s ease; }
+.food-fill.good { background: var(--green); }
+.food-fill.warn { background: var(--yellow); }
+.food-fill.over { background: var(--red); }
+.food-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); opacity: 0.55; }
+.food-bar-foot { font-size: 0.74rem; color: var(--muted); margin-top: 4px; }
+.food-bar-foot.good { color: var(--green); }
+.food-bar-foot.warn { color: var(--yellow); }
+.food-bar-foot.over { color: var(--red); }
+.food-missing { margin: 12px 0 0; }
+.food-meals { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+.food-meal { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface2); }
+.food-meal-time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 0.84rem; padding-top: 1px; }
+.food-meal-desc { font-size: 0.88rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.food-meal-macros { font-size: 0.76rem; color: var(--muted); margin-top: 3px; }
+.food-meal-plants { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.food-source { margin: 14px 0 0; font-size: 0.76rem; }
+.plants-score { margin-bottom: 14px; }
+.plants-chips { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.plants-cat { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.plants-cat-label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; color: var(--muted); min-width: 118px; }
+.plants-cat-label i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.plant-chip { font-size: 0.76rem; padding: 3px 9px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--border); }
+.food-meal .plant-chip { background: var(--surface); }
+.plant-chip.sm { font-size: 0.7rem; padding: 2px 7px; }
+.plants-chart { height: 240px; }
+@media (max-width: 640px) {
+  .food-bars { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .food-kcal-num { font-size: 1.7rem; }
+  .plants-cat-label { min-width: 0; width: 100%; }
+  .plants-chart { height: 220px; }
+  .food-date-nav { width: 100%; }
+  .food-date-nav input[type="date"] { flex: 1; }
+}

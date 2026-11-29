@@ -349,6 +349,7 @@ evidence-graded glucose rules — see [Studies referenced](#studies-referenced).
 |---|---|
 | 📝 **Daily Note** | Free-text note per day (the AI treats it as first-hand context) with a month calendar. Below it, a compact **Supplements** card: ☀️ **Morning** and 🌙 **Night** buttons log your usual set in one tap (editable, remembered per device), single chips log one item, ✕ undoes. Each supplement becomes a daily behaviour the agent and experiment engine can test — e.g. *"do magnesium nights change my deep sleep?"*. (Creatine is worth logging for the scale too: it holds water in muscle, which bio-impedance reads as a body-composition change.) |
 | 🧪 **Glucose Experiment** | Meal log (photo / barcode / quick re-log) and a 1–5 **energy, focus, hunger and mood check-in**, with a nudge 2–3.5 h after a meal to capture the post-meal energy link. |
+| 🥗 **Food** | Reviews any day's meals: calories and protein, fibre, carbs, fat and sugars added up, each with a **bar against its daily target** (marker line = target, green when met / under the limit, red when over). The calorie target is your **Garmin Connect nutrition goal**, read live and including the day's activity (falls back to the UK average requirement); the rest follow UK guidance — fibre ≥30 g and carbs ~50% of energy (SACN 2015), fat ≤35% of energy, protein ≥0.75 g/kg of your latest weight (UK RNI), sugars ≤90 g total-sugars reference intake. Below, **Plants this week** counts the different plants you've eaten Monday–Sunday towards the **30-a-week** guideline (American Gut Project, McDonald et al. 2018): plants are read from the meal descriptions and photo-estimate items, herbs and spices count ¼, refined grains don't count, and a stacked bar chart shows the last 8 weeks by type (vegetables, fruit, wholegrains, beans & pulses, nuts & seeds, herbs & spices). |
 | 🩸 **Glucose** | Live CGM status with a **last-24-hours chart** (meal markers, target band), the 14-day sensor planner and LibreView CSV import. |
 | ⚖️ **Weigh-in** | **Scan scale** reads a Fitdays/Lefu 8-electrode scale over Web Bluetooth; the server decodes it and runs Fitdays' own body-composition model (with an open formula fallback), saves the per-limb breakdown locally, and **Upload to Garmin** sends weight, body fat, water, muscle, bone, visceral fat, metabolic age and BMR to your Garmin Connect account. The Body Composition chart shows a body-fat **trend line** (median of the last 3 scans) because single bio-impedance readings swing with hydration; scans after 11:00 remind you that morning readings are the comparable ones. |
 
@@ -357,7 +358,7 @@ evidence-graded glucose rules — see [Studies referenced](#studies-referenced).
 The whole dashboard is available in **Simplified Chinese**. Use the **中 / EN** button in the
 header (next to the theme button); the choice is remembered, and first-time visitors whose browser
 is set to Chinese get Chinese automatically. Navigation, cards, chart titles, legends and axes,
-the Journal (meals, check-ins, glucose, weigh-in, supplements), the chat drawer, statuses, dates
+the Journal (meals, food targets, check-ins, glucose, weigh-in, supplements), the chat drawer, statuses, dates
 and the dashboard summary sentence are all translated. Your own words (notes, meal names) and the
 AI's replies are left as written — ask the agent in Chinese and it answers in Chinese. The detailed
 research tooltips keep their original English wording and citations. Translations are
@@ -372,6 +373,7 @@ machine-assisted; native-speaker corrections are welcome (`garmin-insights/src/g
 - "What to test next" experiments, 14-day sensor planner, late-meal vs sleep analysis, personal response model
 - Journal split into four mobile-first sub-tabs; default 24-hour glucose chart
 - One-tap Morning/Night supplements log feeding the behaviour and experiment engines
+- Journal → Food: daily calories and macros against targets (calorie goal pulled from Garmin Connect) and a 30-plants-a-week tracker with an 8-week chart
 - Simplified Chinese interface
 - Body-fat trend line and morning-scan guidance on the scale
 
@@ -456,6 +458,8 @@ The agent has **48 evidence-tier-graded insight rules** in `garmin-insights/src/
 
 | Topic | Study |
 |---|---|
+| **30+ plant types a week ↔ gut microbiome diversity** | McDonald et al., 2018, *mSystems* (American Gut Project, 11,336 participants) |
+| **UK daily nutrient targets (fibre 30 g, carbs ~50% energy, fat ≤35%, protein RNI)** | SACN, 2015, *Carbohydrates and Health*; PHE, 2016, *Government Dietary Recommendations* |
 | **Caffeine half-life and sleep** | Drake et al., 2013, *Journal of Clinical Sleep Medicine*; Gardiner et al., 2023, *Sleep Medicine Reviews* (meta-analysis) |
 | **Caffeine and cortisol response** | Lovallo et al., 2005, *Psychosomatic Medicine* |
 | **Alcohol and REM sleep suppression** | Ebrahim et al., 2013, *Alcoholism: Clinical & Experimental Research*; *PLOS Digital Health*, 2026 (wearable cohort, ~21k adults — dose-dependent) |
