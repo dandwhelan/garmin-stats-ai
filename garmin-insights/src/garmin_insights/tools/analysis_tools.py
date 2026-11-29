@@ -170,6 +170,11 @@ def _behavior_present(entry: dict | None) -> bool:
 JOURNAL_ACTIVE_RADIUS_DAYS = 3
 
 
+# Mirrors insights.supplements.LIFESTYLE_PREFIX (kept literal to avoid an
+# import cycle through the insights package).
+SUPPLEMENT_PREFIX = "Supplement: "
+
+
 def journal_active_dates(present_dates) -> set[str]:
     """Dates (YYYY-MM-DD) on which the lifestyle journal was in use.
 
@@ -281,10 +286,16 @@ class AnalysisEngine:
         # +1 shift, any missing day (unworn watch / sync gap) pairs a behavior
         # with the wrong night's sleep. Look the target date up explicitly.
         by_date = {s["date"]: s for s in summaries if s.get("date")}
+        # Supplements (Journal log) and Garmin behaviours are logged in
+        # different places, so each only vouches for its own family: a
+        # supplement-only day must not make an unlogged Garmin behaviour a "no".
+        is_supp = canonical_behavior.startswith(SUPPLEMENT_PREFIX)
         active_dates = journal_active_dates(
             s["date"] for s in summaries
             if s.get("date") and any(
-                _behavior_present(e) for e in (s.get("lifestyle") or {}).values()
+                _behavior_present(e)
+                for name, e in (s.get("lifestyle") or {}).items()
+                if name.startswith(SUPPLEMENT_PREFIX) == is_supp
             )
         )
 

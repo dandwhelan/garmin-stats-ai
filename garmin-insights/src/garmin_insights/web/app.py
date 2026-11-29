@@ -195,6 +195,12 @@ class CheckinRequest(BaseModel):
     note: str | None = None
 
 
+class SupplementsRequest(BaseModel):
+    user: str = "default"
+    names: list[str]
+    taken_at: str
+
+
 class ExperimentStartRequest(BaseModel):
     user: str = "default"
     name: str
@@ -1380,6 +1386,58 @@ async def checkins_delete(checkin_id: int, user: str = Query(default="default"))
     await loop.run_in_executor(None, checkins.delete_checkin, db, checkin_id)
     await loop.run_in_executor(None, _rebuild_days, bundle, existing["date"])
     return {"deleted": True, "id": checkin_id}
+
+
+@app.get("/api/supplements")
+async def supplements_list(
+    user: str = Query(default="default"),
+    start: str | None = Query(default=None),
+    end: str | None = Query(default=None),
+):
+    """Supplements logged from the Journal tab for the window (default: today)."""
+    from garmin_insights.insights import supplements
+
+    bundle = await _require_user(user)
+    s, e = _resolve_range(start, end, default_days=0)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    items = await loop.run_in_executor(None, supplements.get_supplements, db, s, e)
+    return {"start": s, "end": e, "supplements": items}
+
+
+@app.post("/api/supplements")
+async def supplements_save(req: SupplementsRequest):
+    """Log one or more supplements at one time (a Morning / Night preset or a
+    single chip); rebuilds that day's summary."""
+    from garmin_insights.insights import supplements
+
+    bundle = await _require_user(req.user)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    try:
+        ids = await loop.run_in_executor(
+            None, supplements.save_supplements, db, req.names, req.taken_at
+        )
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    day = supplements.normalise_taken_at(req.taken_at)[:10]
+    await loop.run_in_executor(None, _rebuild_days, bundle, day)
+    return {"ids": ids, "date": day}
+
+
+@app.delete("/api/supplements/{supplement_id}")
+async def supplements_delete(supplement_id: int, user: str = Query(default="default")):
+    from garmin_insights.insights import supplements
+
+    bundle = await _require_user(user)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    existing = await loop.run_in_executor(None, supplements.get_supplement, db, supplement_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Supplement entry not found")
+    await loop.run_in_executor(None, supplements.delete_supplement, db, supplement_id)
+    await loop.run_in_executor(None, _rebuild_days, bundle, existing["date"])
+    return {"deleted": True, "id": supplement_id}
 
 
 @app.get("/api/peak-time")
