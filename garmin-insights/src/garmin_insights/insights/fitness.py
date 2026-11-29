@@ -223,7 +223,7 @@ def best_30min_cadence(samples: list[tuple[Any, float]]) -> dict[str, float] | N
             if span > (window - 1) * step + 1:
                 continue
             best = max(best, sum(steps[i:i + window]) / (window * step))
-        out[day] = round(best, 1)
+        out[day] = round(float(best), 1)
     return out
 
 
@@ -231,11 +231,11 @@ def cadence_summary(per_day: dict[str, float] | None, min_days: int = 7) -> dict
     """Summarise per-day best 30-min rates (complete days only — caller filters)."""
     if not per_day or len(per_day) < min_days:
         return None
-    vals = list(per_day.values())
+    vals = [float(v) for v in per_day.values()]
     return {
         "days": len(vals),
-        "median_best_30min_spm": round(statistics.median(vals)),
-        "days_ge_100_spm": sum(v >= CADENCE_MODERATE_SPM for v in vals),
+        "median_best_30min_spm": int(round(statistics.median(vals))),
+        "days_ge_100_spm": int(sum(1 for v in vals if v >= CADENCE_MODERATE_SPM)),
         "moderate_threshold_spm": CADENCE_MODERATE_SPM,
         "note": "Best continuous 30-min rate from 15-min buckets — reads lower than research peak-30.",
     }

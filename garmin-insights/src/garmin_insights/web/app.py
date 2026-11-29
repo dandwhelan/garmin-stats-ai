@@ -80,16 +80,20 @@ async def lifespan(app: FastAPI):
 
 
 def _scrub_nan(obj: Any) -> Any:
-    """Recursively replace NaN/Inf floats with None so json.dumps doesn't raise.
+    """Recursively replace NaN/Inf floats with None and coerce NumPy scalars
+    to native Python types so FastAPI's jsonable_encoder / json.dumps never fail.
 
-    pandas surfaces missing numeric cells as NaN; FastAPI's default JSONResponse
-    rejects those. Applied globally so individual endpoints don't each need to
-    sanitise their payloads.
+    pandas/numpy surface missing numeric cells as NaN and counts as numpy.int64;
+    applied globally so individual endpoints don't each need to sanitise payloads.
     """
+    if isinstance(obj, bool):
+        return obj
     if isinstance(obj, float):
         if math.isnan(obj) or math.isinf(obj):
             return None
         return obj
+    if hasattr(obj, "item") and type(obj).__module__ == "numpy":
+        return _scrub_nan(obj.item())
     if isinstance(obj, dict):
         return {k: _scrub_nan(v) for k, v in obj.items()}
     if isinstance(obj, list):
