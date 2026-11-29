@@ -201,3 +201,102 @@ def test_day_review_api(api_client):
     assert api_client.post("/api/day-review/answer", json={
         "user": "default", "date": today, "moment_key": "", "kind": "stress",
         "moment_time": "09:00", "choice": "Work"}).status_code == 400
+
+
+def _fresh_db(tmp_path, name):
+    (tmp_path / name).mkdir()
+    return _db(tmp_path / name)
+
+
+def _nights(db, rows, awake=(), lifestyle=()):
+    """rows: (date, sleep_start, sleep_end, avg_sleep_stress, rhr, hrv)."""
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE IF NOT EXISTS sleep_summary (date TEXT, sleep_time_seconds INTEGER, sleep_score INTEGER,
+            avg_sleep_stress REAL, resting_heart_rate INTEGER, avg_overnight_hrv REAL, sleep_start TEXT, sleep_end TEXT);
+        CREATE TABLE IF NOT EXISTS sleep_intraday (time TEXT, stage_level INTEGER, stage_seconds INTEGER);
+        CREATE TABLE IF NOT EXISTS lifestyle_journal (date TEXT, behavior TEXT, category TEXT, status INTEGER,
+            value REAL, device TEXT);
+    """)
+    con.executemany("INSERT INTO sleep_summary VALUES (?, 28000, 80, ?, ?, ?, ?, ?)",
+                    [(d, st, rhr, hrv, a, b) for d, a, b, st, rhr, hrv in rows])
+    con.executemany("INSERT INTO sleep_intraday VALUES (?, 3, ?)", list(awake))
+    con.executemany("INSERT INTO lifestyle_journal VALUES (?, ?, 'LIFESTYLE', 1, 1, 'watch')", list(lifestyle))
+    con.commit()
+    con.close()
+
+
+def _usual_nights(until=DAY, n=20, st=20, rhr=50, hrv=50):
+    end = pd.Timestamp(until)
+    out = []
+    for i in range(n, 0, -1):
+        d = end - pd.Timedelta(days=i)
+        out.append((d.strftime("%Y-%m-%d"), (d - pd.Timedelta(hours=1)).strftime("%Y-%m-%dT23:00:00+00:00"),
+                    d.strftime("%Y-%m-%dT07:00:00+00:00"), st, rhr, hrv))
+    return out
+
+
+def _tonight(st, rhr, hrv, day=DAY):
+    prev = (pd.Timestamp(day) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    return (day, f"{prev}T23:00:00+00:00", f"{day}T07:00:00+00:00", st, rhr, hrv)
+
+
+def test_night_wake_is_asked_but_short_and_final_wakes_are_not(tmp_path):
+    db = _db(tmp_path)
+    _nights(db, _usual_nights() + [_tonight(20, 50, 50)], awake=[
+        (f"{DAY}T03:10:00+00:00", 900), (f"{DAY}T03:28:00+00:00", 600),  # 25 min with a 3-min gap → one spell
+        (f"{DAY}T05:00:00+00:00", 300),                                   # 5 min: normal
+        (f"{DAY}T06:50:00+00:00", 1800),                                  # the final wake-up
+    ])
+    wakes = _kinds(dr.detect(DAY, dr.load_range(db, DAY, DAY)), "wake")
+    assert [w["time"] for w in wakes] == ["03:10"]
+    assert wakes[0]["title"] == "Awake for 25 min" and wakes[0]["question"] == "What woke you?"
+    assert wakes[0]["detail"] == "4 h 10 min after falling asleep"
+
+
+def test_restless_night_vs_usual_and_lifestyle_explains_it(tmp_path):
+    db = _db(tmp_path)
+    _nights(db, _usual_nights() + [_tonight(32, 52, 48)])
+    night = _kinds(dr.detect(DAY, dr.load_range(db, DAY, DAY)), "night")
+    assert len(night) == 1 and night[0]["question"] == "What might explain it?"
+    assert "sleep stress 32 (usually 20)" in night[0]["evidence"]
+
+    db2 = _fresh_db(tmp_path, "logged")
+    prev = (pd.Timestamp(DAY) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    _nights(db2, _usual_nights() + [_tonight(32, 52, 48)], lifestyle=[(prev, "Alcohol")])
+    night = _kinds(dr.detect(DAY, dr.load_range(db2, DAY, DAY)), "night")[0]
+    assert "question" not in night and night["causes"] == ["alcohol"]
+    assert night["detail"].endswith("likely: alcohol")
+
+
+def test_morning_strain_needs_hr_up_and_hrv_down(tmp_path):
+    db = _db(tmp_path)
+    _nights(db, _usual_nights() + [_tonight(22, 54, 42)])  # rhr +4, hrv -16%, stress normal
+    moments = dr.detect(DAY, dr.load_range(db, DAY, DAY))
+    rec = _kinds(moments, "recovery")
+    assert len(rec) == 1 and rec[0]["title"] == "Body under strain" and not _kinds(moments, "night")
+    assert rec[0]["choices"][0] == "Fine"
+
+    db2 = _fresh_db(tmp_path, "hrv-normal")
+    _nights(db2, _usual_nights() + [_tonight(22, 54, 48)])  # HR up but HRV normal → nothing
+    assert not [m for m in dr.detect(DAY, dr.load_range(db2, DAY, DAY)) if m["kind"] in ("night", "recovery")]
+
+
+def test_day_summary_sentences(tmp_path):
+    db = _db(tmp_path)
+    _nights(db, _usual_nights() + [_tonight(32, 52, 48)])
+    _series(db, "stress_intraday", "stress_level", DAY, {("10:00", "10:30"): 85}, default=25)
+    _series(db, "body_battery_intraday", "body_battery_level", DAY, {("06:00", "11:00"): 80}, default=40)
+    r = dr.review_day(db, DAY)
+    ids = [x["id"] for x in r["recap"]["summary"]]
+    assert ids[:2] == ["sleep", "night_restless"]
+    assert {"bb", "stress_peaks", "acts_none", "q_left"} <= set(ids)
+    text = " ".join(x["text"] for x in r["recap"]["summary"])
+    assert "You slept 7 h 47 min (sleep score 80)." in text
+    assert "Body Battery peaked at 80 and finished at 40." in text
+    assert "Stress ran high once; the biggest was 85 around 10:00." in text
+    # An answer folds into the sentence it belongs to.
+    stress = _kinds(r["moments"], "stress")[0]
+    dr.save_answer(db, DAY, stress["key"], kind="stress", moment_time=stress["time"], choice="Work")
+    text = " ".join(x["text"] for x in dr.review_day(db, DAY)["recap"]["summary"])
+    assert "You put it down to: Work." in text
