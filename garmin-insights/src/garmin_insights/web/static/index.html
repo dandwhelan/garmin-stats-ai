@@ -25,7 +25,7 @@
       document.documentElement.lang = lang === 'zh-CN' ? 'zh-CN' : 'en';
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261129k" />
+  <link rel="stylesheet" href="/static/style.css?v=20261129m" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -932,6 +932,7 @@
       <div class="journal-subtabs" id="journal-subtabs" role="tablist" aria-label="Journal sections">
         <button type="button" class="journal-subtab active" data-jtab="notes" role="tab" aria-selected="true">📝 Daily Note</button>
         <button type="button" class="journal-subtab" data-jtab="experiment" role="tab" aria-selected="false">🧪 Glucose Experiment <span id="jtab-nudge-dot" class="jtab-dot" hidden></span></button>
+        <button type="button" class="journal-subtab" data-jtab="food" role="tab" aria-selected="false">🥗 Food</button>
         <button type="button" class="journal-subtab" data-jtab="glucose" role="tab" aria-selected="false">🩸 Glucose</button>
         <button type="button" class="journal-subtab" data-jtab="weighin" role="tab" aria-selected="false">⚖️ Weigh-in</button>
       </div>
@@ -1089,6 +1090,36 @@
       </div>
     </section>
 
+    <!-- Sub-tab: Food (daily totals vs targets, plants per week) -->
+    <section class="journal-subpanel" id="jpanel-food" data-jpanel="food" hidden>
+      <div class="journal-single-col">
+        <div class="journal-card food-card" id="food-day-card">
+          <div class="food-head">
+            <h2>Food <span class="info-icon" tabindex="0">i<span class="info-tooltip">Adds up every meal logged for the day. Targets follow UK government recommendations: <b>fibre</b> at least 30 g and <b>carbohydrate</b> about 50% of energy (SACN 2015), <b>fat</b> no more than 35% of energy, <b>protein</b> at least 0.75 g per kg body weight (UK RNI), <b>sugars</b> under the 90 g total-sugars reference intake (meal estimates count all sugars, including fruit and milk; free sugars should stay under 30 g). The <b>calorie</b> target is your Garmin Connect nutrition goal when available (it rises with the day's activity), otherwise the UK average requirement. Totals are only as good as the meal estimates.</span></span></h2>
+            <div class="food-date-nav">
+              <button type="button" class="secondary-btn food-nav-btn" id="food-prev" aria-label="Previous day">‹</button>
+              <input type="date" id="food-date">
+              <button type="button" class="secondary-btn food-nav-btn" id="food-next" aria-label="Next day">›</button>
+            </div>
+          </div>
+          <div class="food-kcal" id="food-kcal"></div>
+          <div class="food-bars" id="food-bars"></div>
+          <p class="journal-hint food-missing" id="food-missing" hidden></p>
+          <div class="food-meals" id="food-meals"></div>
+          <p class="journal-hint food-source" id="food-source"></p>
+        </div>
+
+        <div class="journal-card food-card" id="food-plants-card">
+          <h2>Plants this week <span class="info-icon" tabindex="0">i<span class="info-tooltip">The American Gut Project (McDonald et al. 2018, <i>mSystems</i>, 11,336 people) found that people eating <b>more than 30 different plant types a week</b> had more diverse gut microbiomes than people eating 10 or fewer. Only those two groups were compared, so 30 is a guideline, not a cliff. Vegetables, fruit, wholegrains, beans and pulses, nuts and seeds count 1 each per week (Monday–Sunday); herbs and spices count ¼. Refined grains (white bread, white rice, plain pasta) don't count. Plants are read from the meal descriptions, so name them when logging.</span></span></h2>
+          <div class="plants-score" id="plants-score"></div>
+          <div class="plants-chips" id="plants-chips"></div>
+          <div class="chart-container plants-chart">
+            <canvas id="plants-chart"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Sub-tab 3: Glucose (Live status, 14-Day Sensor Planner, LibreView Import) -->
     <section class="journal-subpanel" id="jpanel-glucose" data-jpanel="glucose" hidden>
       <div class="journal-single-col">
@@ -1223,7 +1254,7 @@
     </div>
   </aside>
 
-  <script src="/static/i18n.js?v=20261129k"></script>
-  <script src="/static/app.js?v=20261129k"></script>
+  <script src="/static/i18n.js?v=20261129m"></script>
+  <script src="/static/app.js?v=20261129m"></script>
 </body>
 </html>
