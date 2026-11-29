@@ -49,3 +49,6 @@ Thumbs.db
 # Proprietary vendor binaries (e.g. Fitdays libICBodyFatAlgorithms.so) — never commit
 vendor/
 *.so
+
+# Local design explorations (contain personal health data)
+.output/
