@@ -229,6 +229,36 @@ def test_estimate_from_photo_forces_tool_and_cleans(tmp_path):
     assert "with honey" in call["messages"][0]["content"][1]["text"]
 
 
+def test_servings_keeps_three_helpings_as_one_entry(tmp_path):
+    db = str(tmp_path / "m.db")
+    mid = meals.save_meal(db, {"eaten_at": "2026-11-30T19:31", "description": "Street taco",
+                               "carbs_g": 34.5, "servings": 3})
+    assert meals.get_meal(db, mid)["servings"] == 3.0
+    # Defaults to one, and nonsense is ignored rather than stored.
+    plain = meals.save_meal(db, {"eaten_at": "2026-11-30T08:00", "description": "Toast"})
+    assert meals.get_meal(db, plain)["servings"] == 1.0
+    for bad in ("x", 0, -2, 999, None):
+        mid2 = meals.save_meal(db, {"eaten_at": "2026-11-30T09:00", "description": "X", "servings": bad})
+        assert meals.get_meal(db, mid2)["servings"] == 1.0
+
+
+def test_servings_column_is_added_to_an_existing_table(tmp_path):
+    """The meals table shipped without it; opening an old DB must migrate."""
+    db = str(tmp_path / "old.db")
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE meals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, eaten_at TEXT NOT NULL, date TEXT NOT NULL,
+            description TEXT NOT NULL, carbs_g REAL, sugar_g REAL, protein_g REAL, fat_g REAL,
+            fibre_g REAL, kcal REAL, tags TEXT, source TEXT NOT NULL DEFAULT 'manual',
+            estimate_json TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        INSERT INTO meals (eaten_at, date, description) VALUES ('2026-11-01T08:00','2026-11-01','Old');
+    """)
+    con.commit(); con.close()
+    rows = meals.get_meals(db, "2026-11-01", "2026-11-01")
+    assert rows[0]["description"] == "Old" and rows[0]["servings"] == 1.0
+
+
 def test_display_name_takes_the_first_clause():
     d = meals.display_name
     assert d("Cappuccino with whole milk") == "Cappuccino with whole milk"   # already short

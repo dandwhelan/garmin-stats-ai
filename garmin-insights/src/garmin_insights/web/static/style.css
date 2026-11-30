@@ -2569,6 +2569,8 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-staples-strip .meal-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meal-staples-strip .meal-chip small { margin-left: 0; }
 /* Suggestions from your own meal history, under the "What" field. */
+.meal-servings-label { flex: 0 0 auto; }
+.meal-servings-label input { width: 62px; }
 .meal-suggest { flex: 1 0 100%; display: grid; gap: 4px; margin: 2px 0 4px; }
 .meal-suggest-row { display: grid; gap: 1px; text-align: left; width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); color: var(--text); font: inherit; cursor: pointer; }
 .meal-suggest-row:hover { border-color: var(--accent); }

@@ -237,3 +237,48 @@ def test_sedentary_seconds_is_cumulative():
     from garmin_insights.tools.analysis_tools import _CUMULATIVE_METRICS
 
     assert "sedentarySeconds" in _CUMULATIVE_METRICS
+
+
+# ---------------------------------------------------------------------------
+# Confounders: alcohol control + behaviours logged on the same days
+# ---------------------------------------------------------------------------
+def test_a_behaviour_that_only_marks_sober_days_is_flagged(memory):
+    """Alcohol is the largest effect in this data; anything logged mostly on
+    the days off the drink inherits it and must not be read as its own win.
+    A behaviour logged on the same days as another is one finding, not two."""
+    mem = memory
+    base = datetime.now() - timedelta(days=100)
+    metrics: dict[str, dict] = {}
+    lifestyle: dict[str, dict] = {}
+    for i in range(90):
+        day = (base + timedelta(days=i)).strftime("%Y-%m-%d")
+        nxt = (base + timedelta(days=i + 1)).strftime("%Y-%m-%d")
+        drinking = i % 4 == 0
+        # Smoothie: most sober days, a couple of drinking ones — and some
+        # sober days without it, so the controlled test has both arms.
+        smoothie = (i % 3 != 0) if not drinking else (i % 40 == 0)
+        lifestyle[day] = {
+            "Alcohol": {"status": 1 if drinking else 0},
+            "Smoothie": {"status": 1 if smoothie else 0},
+            # Logged on exactly the same days as the smoothie.
+            "Protein shake": {"status": 1 if smoothie else 0},
+        }
+        score = (70.0 if drinking else 80.0) + (i % 5) * 0.5   # variance for Welch
+        metrics.setdefault(day, {"date": day, "is_complete": True})
+        metrics.setdefault(nxt, {"date": nxt, "is_complete": True})["sleepScore"] = score
+    mem.upsert_daily_summaries([(d, m, lifestyle.get(d)) for d, m in sorted(metrics.items())])
+
+    eng = AnalysisEngine(mem)
+    alcohol = eng.compare_metric_with_behavior("Alcohol", "sleepScore", days=120)
+    assert alcohol and alcohol.significant and alcohol.difference < -5
+    # Alcohol itself is never "controlled for alcohol".
+    assert "alcohol_controlled" not in (alcohol.to_dict().get("confounders") or {})
+
+    smoothie = eng.compare_metric_with_behavior("Smoothie", "sleepScore", days=120)
+    assert smoothie and smoothie.significant          # looks like a win on its own...
+    conf = smoothie.to_dict()["confounders"]
+    assert conf["alcohol_controlled"]["significant"] is False     # ...until the drink is held out
+    assert conf["alcohol_controlled"]["explains_the_effect"] is True
+    # The shake rides on the same days, so the two are one finding.
+    assert [o["behavior"] for o in conf["co_occurs_with"]] == ["Protein shake"]
+    assert conf["co_occurs_with"][0]["overlap_pct"] == 100

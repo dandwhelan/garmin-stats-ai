@@ -39,6 +39,7 @@ class ComparisonResult:
     p_value: float | None
     significant: bool
     cohens_d: float | None = None
+    confounders: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -54,7 +55,74 @@ class ComparisonResult:
             "cohens_d": round(self.cohens_d, 2) if self.cohens_d is not None else None,
             "effect_size": _effect_size_label(self.cohens_d),
             "significant": self.significant,
+            **({"confounders": self.confounders} if self.confounders else {}),
         }
+
+
+# Behaviours people log together are not independent findings, and almost
+# anything logged on a non-drinking day inherits alcohol's (large) effect.
+ALCOHOL_BEHAVIOR = "Alcohol"
+# Jaccard, not "share of the rarer behaviour": a behaviour logged almost
+# daily (morning coffee) covers every other behaviour's days without being
+# the same habit. Two behaviours are one finding when they share most of
+# their days BOTH ways.
+_CO_OCCUR_MIN_OVERLAP = 0.7
+_CO_OCCUR_MIN_DAYS = 5
+_CONTROL_MIN_ARM = 5          # below this the controlled test says nothing
+
+
+def _welch(a: list[float], b: list[float]) -> tuple[float | None, float | None]:
+    """(difference of means, two-sided p) or (None, None) when too thin."""
+    if len(a) < 2 or len(b) < 2:
+        return (float(np.mean(a) - np.mean(b)) if a and b else None), None
+    _t, p = scipy_stats().ttest_ind(a, b, equal_var=False)
+    return float(np.mean(a) - np.mean(b)), float(p)
+
+
+def _confounder_report(records: list[dict[str, Any]], behavior: str,
+                       difference: float | None, p_value: float | None) -> dict[str, Any] | None:
+    """What else was true on these days.
+
+    ``records`` is one entry per compared day: ``value`` (the metric),
+    ``on`` (behaviour present), ``alcohol`` (alcohol logged that day) and
+    ``others`` (the other behaviours logged). Returns the alcohol-controlled
+    comparison and any behaviour that co-occurs with this one, so a finding
+    is never read as an independent effect when it isn't one.
+    """
+    out: dict[str, Any] = {}
+    if behavior != ALCOHOL_BEHAVIOR:
+        sober_on = [r["value"] for r in records if r["on"] and not r["alcohol"]]
+        sober_off = [r["value"] for r in records if not r["on"] and not r["alcohol"]]
+        if len(sober_on) >= _CONTROL_MIN_ARM and len(sober_off) >= _CONTROL_MIN_ARM:
+            diff, p = _welch(sober_on, sober_off)
+            ctrl = {
+                "difference": round(diff, 2) if diff is not None else None,
+                "p_value": round(p, 4) if p is not None else None,
+                "significant": bool(p is not None and p < 0.05),
+                "n_with": len(sober_on), "n_without": len(sober_off),
+            }
+            # The finding only held because these were the days off the drink.
+            ctrl["explains_the_effect"] = bool(
+                p_value is not None and p_value < 0.05 and not ctrl["significant"]
+                and difference is not None and diff is not None
+                and abs(diff) < abs(difference) / 2
+            )
+            out["alcohol_controlled"] = ctrl
+
+    on_days = [r for r in records if r["on"]]
+    shared = []
+    for other in {name for r in on_days for name in r["others"]}:
+        both = sum(1 for r in on_days if other in r["others"])
+        either = sum(1 for r in records if r["on"] or other in r["others"])
+        if both < _CO_OCCUR_MIN_DAYS or not either:
+            continue
+        jaccard = both / either
+        if jaccard >= _CO_OCCUR_MIN_OVERLAP:
+            shared.append({"behavior": other, "days": both, "overlap_pct": round(jaccard * 100)})
+    if shared:
+        shared.sort(key=lambda x: -x["overlap_pct"])
+        out["co_occurs_with"] = shared[:5]
+    return out or None
 
 
 @dataclass
@@ -262,6 +330,7 @@ class AnalysisEngine:
 
         vals_with: list[float] = []
         vals_without: list[float] = []
+        records: list[dict[str, Any]] = []
 
         # Auto-detect lag for night-derived metrics: behavior on Day T affects
         # the night recorded on Day T+1. Policy shared with the dashboard's
@@ -326,10 +395,20 @@ class AnalysisEngine:
             behavior_data = lifestyle.get(canonical_behavior)
 
             # Check if behavior was present (status=1)
-            if behavior_data and behavior_data.get("status") == 1:
+            on = bool(behavior_data and behavior_data.get("status") == 1)
+            if on:
                 vals_with.append(float(metric_val))
             elif behavior_date in active_dates:
                 vals_without.append(float(metric_val))
+            else:
+                continue
+            records.append({
+                "value": float(metric_val),
+                "on": on,
+                "alcohol": _behavior_present(lifestyle.get(ALCOHOL_BEHAVIOR)),
+                "others": {name for name, e in lifestyle.items()
+                           if name != canonical_behavior and _behavior_present(e)},
+            })
 
         # We allow N=1 for descriptive stats, even if significance test is impossible
         if len(vals_with) < 1 or len(vals_without) < 1:
@@ -364,6 +443,7 @@ class AnalysisEngine:
             difference=diff, pct_change=pct,
             p_value=float(p_val), significant=bool(p_val < 0.05),
             cohens_d=_cohens_d(vals_with, vals_without),
+            confounders=_confounder_report(records, canonical_behavior, diff, float(p_val)),
         )
 
     def evaluate_experiment(

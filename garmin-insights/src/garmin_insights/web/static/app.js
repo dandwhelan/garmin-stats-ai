@@ -2993,12 +2993,43 @@ function _localNowInput() {
 
 function _mealStatus(msg) { const el = document.getElementById('meal-status'); if (el) el.textContent = msg; }
 
+// Macros as entered for ONE portion, so the × stepper can rescale them.
+let _mealPerServing = null;
+
+function _mealServings() {
+  const v = Number(document.getElementById('meal-servings')?.value);
+  return Number.isFinite(v) && v >= 0.25 && v <= 20 ? v : 1;
+}
+
+function _snapshotPerServing() {
+  const n = _mealServings();
+  _mealPerServing = {};
+  for (const k of MEAL_MACROS) {
+    const v = document.getElementById(`meal-${k}`).value;
+    _mealPerServing[k] = v === '' ? null : Number(v) / n;
+  }
+}
+
+function _applyServings() {
+  if (!_mealPerServing) { _snapshotPerServing(); return; }
+  const n = _mealServings();
+  for (const k of MEAL_MACROS) {
+    const per = _mealPerServing[k];
+    document.getElementById(`meal-${k}`).value = per == null ? '' : Math.round(per * n * 10) / 10;
+  }
+}
+
 function _fillMealForm(m, source) {
   if (m.description != null) document.getElementById('meal-desc').value = m.description;
   for (const k of MEAL_MACROS) {
     const el = document.getElementById(`meal-${k}`);
     if (el && k in m) el.value = m[k] ?? '';
   }
+  if (m.servings != null) {
+    const sv = document.getElementById('meal-servings');
+    if (sv) sv.value = m.servings;
+  }
+  _snapshotPerServing();
   if (m.tags) document.getElementById('meal-tags').value = (Array.isArray(m.tags) ? m.tags : String(m.tags).split(',')).join(', ');
   if (source) _mealSource = source;
 }
@@ -3009,6 +3040,9 @@ function _resetMealForm() {
   for (const id of ['meal-desc', 'meal-tags', 'meal-barcode', 'meal-grams', ...MEAL_MACROS.map(k => `meal-${k}`)]) {
     const el = document.getElementById(id); if (el) el.value = '';
   }
+  const sv = document.getElementById('meal-servings');
+  if (sv) sv.value = 1;
+  _mealPerServing = null;
   document.getElementById('meal-cancel').hidden = true;
   _hideMealSuggest();
   const drawer = document.getElementById('meal-details-drawer');
@@ -3070,7 +3104,7 @@ async function loadMealLog() {
       ? data.meals.map(m => `<div class="meal-item" data-id="${m.id}">` +
           `<span class="meal-when">${escapeHtml(m.eaten_at.slice(11, 16))}</span>` +
           `<span class="meal-name" title="${escapeHtml(m.description)}">${escapeHtml(_mealShort(m.description, 46))}` +
-          `${m.carbs_g != null ? ` · ${m.carbs_g} g carbs` : ''}</span>` +
+          `${m.servings > 1 ? ` ×${m.servings}` : ''}${m.carbs_g != null ? ` · ${m.carbs_g} g carbs` : ''}</span>` +
           `${data.glucose_available ? _respChip(m.response, mealUnit) : ''}` +
           `<button type="button" data-act="edit">Edit</button><button type="button" data-act="del">Delete</button></div>`).join('')
       : `<small class="journal-hint">No meals logged on ${escapeHtml(day)}.</small>`;
@@ -3102,7 +3136,7 @@ async function saveMeal() {
   const eaten_at = document.getElementById('meal-time').value;
   const description = document.getElementById('meal-desc').value.trim();
   if (!eaten_at || !description) { _mealStatus('Add a time and a description.'); return; }
-  const body = { user: activeUser, eaten_at, description, source: _mealSource };
+  const body = { user: activeUser, eaten_at, description, source: _mealSource, servings: _mealServings() };
   if (_mealEditId != null) body.id = _mealEditId;
   if (_mealEstimate) body.estimate = _mealEstimate;
   for (const k of MEAL_MACROS) {
@@ -3307,6 +3341,11 @@ async function scanBarcodePhoto(file) {
   document.getElementById('meal-photo-btn').addEventListener('click', () => photo.click());
   photo.addEventListener('change', () => { if (photo.files?.length) estimateMealPhotos(photo.files); photo.value = ''; });
   document.getElementById('meal-text-btn')?.addEventListener('click', estimateMealFromText);
+  document.getElementById('meal-servings')?.addEventListener('change', _applyServings);
+  // Typing a macro by hand redefines what one portion is.
+  for (const k of MEAL_MACROS) {
+    document.getElementById(`meal-${k}`)?.addEventListener('change', _snapshotPerServing);
+  }
   const desc = document.getElementById('meal-desc');
   desc?.addEventListener('input', () => {
     clearTimeout(_mealSuggestTimer);
@@ -3476,7 +3515,10 @@ function renderScaleDetail(readings) {
 
 function renderBehaviorImpact(rows, metric) {
   const data = (rows || []).filter(r => r[`${metric}_with`] != null && r[`${metric}_without`] != null);
-  const labels = data.map(r => r.behavior);
+  // † = the gap mostly disappears once drinking days are removed; ≈ = logged
+  // on the same days as another habit, so it is one finding, not two.
+  const labels = data.map(r =>
+    r.behavior + (r.alcohol_confounded ? ' †' : '') + (r.overlaps?.length ? ' ≈' : ''));
   const ctx = document.getElementById('behavior-impact-chart');
   if (!ctx) return;
 
@@ -3484,8 +3526,18 @@ function renderBehaviorImpact(rows, metric) {
 
   const note = document.getElementById('behavior-note');
   if (note) {
+    const flagged = data.filter(r => r.alcohol_confounded);
+    const paired = data.filter(r => r.overlaps?.length);
+    const caveats = [
+      flagged.length
+        ? `† ${flagged.map(r => r.behavior).join(', ')}: the gap mostly closes once drinking days are removed — alcohol is doing the work, not the habit.`
+        : '',
+      paired.length
+        ? `≈ ${paired.map(r => `${r.behavior} (same days as ${r.overlaps.map(o => o.behavior).join(', ')})`).join('; ')} — logged together, so read them as one finding.`
+        : '',
+    ].filter(Boolean);
     note.textContent = data.length
-      ? `Showing ${data.length} behavior${data.length === 1 ? '' : 's'} with ≥3 occurrences. Bars show the average ${metric.toUpperCase()} on days WITH vs WITHOUT the behavior.`
+      ? `Showing ${data.length} behavior${data.length === 1 ? '' : 's'} with ≥3 occurrences. Bars show the average ${metric.toUpperCase()} on days WITH vs WITHOUT the behavior. ${caveats.join(' ')}`
       : 'Not enough lifestyle journal entries to compare. Log behaviours in Garmin Connect to populate this chart.';
   }
 
