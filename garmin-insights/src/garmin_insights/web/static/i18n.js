@@ -164,7 +164,7 @@
     'Cardamom': '豆蔻', 'Cloves': '丁香', 'Star anise': '八角', 'Saffron': '藏红花', 'Vanilla': '香草', 'Curry spices': '咖喱香料',
     'Mixed herbs': '混合香草',
     // My Day sub-tab
-    '🌙 My Day': '🌙 我的一天', 'How was my day?': '今天过得怎么样？', 'Days to review': '待回顾的日子', 'What your answers show': '你的回答说明了什么', 'Answer a few moments and your repeat causes show up here.': '回答几个时刻后，重复出现的原因会显示在这里。', 'Not enough answers yet to call anything a pattern.': '回答还不够多，暂时看不出规律。', 'questions waiting': '有待回答的问题',
+    '🌙 My Day': '🌙 我的一天', 'How was my day?': '今天过得怎么样？', 'Days to review': '待回顾的日子', '🔢 Get stats': '🔢 获取营养数据', 'Logged before — tap to reuse its macros:': '以前记录过——点按即可复用其营养数据：', 'Type what you ate first.': '请先输入你吃了什么。', 'Working out the macros from your description…': '正在根据你的描述计算营养数据……', 'What your answers show': '你的回答说明了什么', 'Answer a few moments and your repeat causes show up here.': '回答几个时刻后，重复出现的原因会显示在这里。', 'Not enough answers yet to call anything a pattern.': '回答还不够多，暂时看不出规律。', 'questions waiting': '有待回答的问题',
     'all answered': '已全部回答', '✓ Saved': '✓ 已保存', '✓ All answered': '✓ 已全部回答', 'Nothing unexplained — no questions for this day.': '没有无法解释的情况 — 这一天没有问题。',
     'A quiet day — nothing stood out in the data.': '平静的一天 — 数据中没有突出的情况。', 'Nothing to show for this day.': '这一天没有可显示的内容。', 'Every day this month is answered.': '本月每天都已回答。', 'Add a detail (optional)': '补充细节（可选）',
     'Your note': '你的备注', 'What was going on?': '当时发生了什么？', 'What was happening?': '当时在做什么？', 'Did you eat or drink something?': '你吃了或喝了什么吗？',

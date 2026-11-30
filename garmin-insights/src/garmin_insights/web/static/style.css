@@ -2559,6 +2559,12 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-small { width: 120px; }
 .meal-macros { margin-top: 4px; }
 .meal-staples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+/* Suggestions from your own meal history, under the "What" field. */
+.meal-suggest { flex: 1 0 100%; display: grid; gap: 4px; margin: 2px 0 4px; }
+.meal-suggest-row { display: grid; gap: 1px; text-align: left; width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); color: var(--text); font: inherit; cursor: pointer; }
+.meal-suggest-row:hover { border-color: var(--accent); }
+.meal-suggest-desc { font-size: 0.84rem; }
+.meal-suggest-macros { font-size: 0.74rem; color: var(--muted); }
 .meal-quick-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--muted); cursor: pointer; margin-right: 4px; user-select: none; }
 .meal-quick-toggle input { accent-color: var(--accent, var(--green)); margin: 0; }
 .meal-chip { border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 0.78rem; cursor: pointer; }

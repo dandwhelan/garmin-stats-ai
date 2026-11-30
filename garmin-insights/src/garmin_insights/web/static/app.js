@@ -3002,6 +3002,7 @@ function _resetMealForm() {
     const el = document.getElementById(id); if (el) el.value = '';
   }
   document.getElementById('meal-cancel').hidden = true;
+  _hideMealSuggest();
   const drawer = document.getElementById('meal-details-drawer');
   if (drawer) drawer.open = false;
 }
@@ -3112,6 +3113,91 @@ async function saveMeal() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Typing a meal: your own history first, then a text estimate.
+// ---------------------------------------------------------------------------
+let _mealSuggestTimer = null;
+let _mealSuggestRows = [];
+
+function _mealShort(text, n = 64) {
+  const t = String(text || '');
+  return t.length > n ? t.slice(0, n - 1) + '…' : t;
+}
+
+function _mealMacroSummary(m) {
+  const bits = [];
+  if (m.kcal != null) bits.push(`${Math.round(m.kcal)} kcal`);
+  if (m.carbs_g != null) bits.push(`${m.carbs_g} g carbs`);
+  if (m.protein_g != null) bits.push(`${m.protein_g} g protein`);
+  return bits.join(' · ');
+}
+
+function _hideMealSuggest() {
+  const box = document.getElementById('meal-suggest');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+  _mealSuggestRows = [];
+}
+
+async function fetchMealSuggestions() {
+  const box = document.getElementById('meal-suggest');
+  const q = document.getElementById('meal-desc')?.value.trim() || '';
+  if (!box) return;
+  if (q.length < 2) { _hideMealSuggest(); return; }
+  try {
+    const res = await fetch(withUser(`/api/meals/suggest?q=${encodeURIComponent(q)}`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    // A later keystroke may have already moved on.
+    if ((document.getElementById('meal-desc')?.value.trim() || '') !== q) return;
+    _mealSuggestRows = data.suggestions || [];
+    if (!_mealSuggestRows.length) { _hideMealSuggest(); return; }
+    box.innerHTML = `<small class="journal-hint">Logged before — tap to reuse its macros:</small>` +
+      _mealSuggestRows.map((m, i) => `<button type="button" class="meal-suggest-row" data-i="${i}">
+        <span class="meal-suggest-desc">${escapeHtml(_mealShort(m.description))}</span>
+        <span class="meal-suggest-macros">${escapeHtml(_mealMacroSummary(m) || 'no macros saved')}${m.n > 1 ? ` · ${m.n}×` : ''}</span>
+      </button>`).join('');
+    box.hidden = false;
+    box.querySelectorAll('.meal-suggest-row').forEach(btn => btn.addEventListener('click', () => {
+      const m = _mealSuggestRows[+btn.dataset.i];
+      if (!m) return;
+      _fillMealForm(m, 'repeat');
+      _hideMealSuggest();
+      const drawer = document.getElementById('meal-details-drawer');
+      if (drawer && m.has_macros) drawer.open = true;
+      _mealStatus(m.has_macros
+        ? 'Filled from the last time you logged this — check and save.'
+        : 'No macros saved for that one — press Get stats or fill them in.');
+    }));
+  } catch (e) {
+    _hideMealSuggest();
+  }
+}
+
+async function estimateMealFromText() {
+  const desc = document.getElementById('meal-desc')?.value.trim() || '';
+  if (!desc) { _mealStatus('Type what you ate first.'); return; }
+  _hideMealSuggest();
+  _mealStatus('Working out the macros from your description…');
+  try {
+    const res = await fetch('/api/meals/estimate-text', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: activeUser, description: desc }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+    const est = out.estimate;
+    _mealEstimate = est;
+    // Keep the user's own words as the description; take only the numbers.
+    _fillMealForm({ ...est, description: desc }, 'text');
+    const drawer = document.getElementById('meal-details-drawer');
+    if (drawer) drawer.open = true;
+    const items = (est.items || []).map(i => i.grams ? `${i.name} ${Math.round(i.grams)} g` : i.name).join(', ');
+    _mealStatus(`Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} Check, then save.`);
+  } catch (e) {
+    _mealStatus(`Estimate failed: ${e.message}`);
+  }
+}
+
 // Downscale to ≤1280 px JPEG: smaller upload, fewer image tokens, same estimate.
 function _shrinkImage(file, maxSide = 1280) {
   return new Promise((resolve, reject) => {
@@ -3206,6 +3292,19 @@ async function scanBarcodePhoto(file) {
   const photo = document.getElementById('meal-photo');
   document.getElementById('meal-photo-btn').addEventListener('click', () => photo.click());
   photo.addEventListener('change', () => { if (photo.files?.length) estimateMealPhotos(photo.files); photo.value = ''; });
+  document.getElementById('meal-text-btn')?.addEventListener('click', estimateMealFromText);
+  const desc = document.getElementById('meal-desc');
+  desc?.addEventListener('input', () => {
+    clearTimeout(_mealSuggestTimer);
+    _mealSuggestTimer = setTimeout(fetchMealSuggestions, 250);
+  });
+  desc?.addEventListener('keydown', e => {
+    if (e.key === 'Escape') _hideMealSuggest();
+    if (e.key === 'Enter') { e.preventDefault(); _hideMealSuggest(); estimateMealFromText(); }
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#meal-suggest') && e.target !== desc) _hideMealSuggest();
+  });
   document.getElementById('meal-barcode-btn').addEventListener('click', lookupMealBarcode);
   if ('BarcodeDetector' in window) {
     const scan = document.getElementById('meal-barcode-scan');

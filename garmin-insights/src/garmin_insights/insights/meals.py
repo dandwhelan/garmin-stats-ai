@@ -65,7 +65,7 @@ CREATE INDEX IF NOT EXISTS idx_meals_date ON meals (date);
 """
 
 MACRO_FIELDS = ("carbs_g", "sugar_g", "protein_g", "fat_g", "fibre_g", "kcal")
-SOURCES = ("manual", "photo", "barcode", "repeat")
+SOURCES = ("manual", "photo", "text", "barcode", "repeat")
 
 # Response windows (minutes after the logged eating time).
 _BASELINE_MIN = 30
@@ -272,6 +272,80 @@ def recent_staples(db_path: str, limit: int = 10, days: int = 365) -> list[dict[
         {k: r[k] for k in ("description", *MACRO_FIELDS, "tags", "n") if r[k] is not None}
         for r in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# Typing a meal: your own history first
+# ---------------------------------------------------------------------------
+_SUGGEST_DAYS = 400
+_SUGGEST_LIMIT = 6
+
+
+def _median(values: list[float]) -> float | None:
+    vals = sorted(v for v in values if v is not None)
+    if not vals:
+        return None
+    mid = len(vals) // 2
+    med = vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
+    return round(med, 1)
+
+
+def suggest_meals(db_path: str, query: str, limit: int = _SUGGEST_LIMIT,
+                  days: int = _SUGGEST_DAYS) -> list[dict[str, Any]]:
+    """Past meals matching the typed text, with the macros to reuse.
+
+    The cheapest and most accurate way to fill a repeat meal: no model call,
+    no network, and the numbers are whatever the user accepted last time.
+    Each macro is the **median** of that meal's logged values, so one
+    mistyped entry does not skew a staple. A description matches when every
+    word typed appears in it (word order and filler ignored, as in
+    ``food_key``), which makes "porr ban" find "Porridge with banana".
+    """
+    tokens = [t for t in re.findall(r"[a-z0-9]+", str(query or "").lower())
+              if t not in _FOOD_STOPWORDS]
+    if not tokens:
+        return []
+    since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+    conn = _conn(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT description, eaten_at, tags, "
+            + ", ".join(MACRO_FIELDS)
+            + " FROM meals WHERE date >= ? ORDER BY eaten_at DESC",
+            (since,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    groups: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        desc = r["description"] or ""
+        hay = " " + " ".join(re.findall(r"[a-z0-9]+", desc.lower())) + " "
+        # Every typed word must appear, as a whole word or the start of one.
+        if not all(f" {t}" in hay for t in tokens):
+            continue
+        g = groups.setdefault(food_key(desc), {
+            "description": desc, "n": 0, "last": r["eaten_at"], "tags": r["tags"],
+            "_macros": {f: [] for f in MACRO_FIELDS},
+        })
+        g["n"] += 1
+        for f in MACRO_FIELDS:
+            if r[f] is not None:
+                g["_macros"][f].append(float(r[f]))
+
+    out = []
+    for g in groups.values():
+        macros = {f: _median(v) for f, v in g.pop("_macros").items()}
+        entry = {k: v for k, v in g.items() if v is not None}
+        entry |= {f: v for f, v in macros.items() if v is not None}
+        entry["source"] = "history"
+        entry["has_macros"] = any(v is not None for v in macros.values())
+        out.append(entry)
+    # Most recent first, then (stably) most-logged; a meal with macros beats
+    # one without, since the point of a suggestion is the numbers.
+    out.sort(key=lambda e: e["last"], reverse=True)
+    out.sort(key=lambda e: (not e["has_macros"], -e["n"]))
+    return out[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -504,6 +578,86 @@ def estimate_from_photos_gemini(
             if text:
                 try:
                     parsed = json.loads(text)
+                except json.JSONDecodeError as ex:
+                    raise RuntimeError(f"Gemini returned invalid JSON: {ex}") from None
+                if isinstance(parsed, dict):
+                    return _normalise_estimate(parsed)
+    raise RuntimeError("Gemini returned no estimate")
+
+
+_TEXT_ESTIMATE_PROMPT = (
+    "Estimate the macronutrients of a meal from the user's own description, "
+    "for a personal food log that is compared against a continuous glucose "
+    "monitor. Work out each item and its likely portion in grams, then total "
+    "the carbohydrate, sugar, protein, fat, fibre and kcal. The description "
+    "may be terse ('2 slices toast, 2 eggs') or name a brand. Use the "
+    "portions the user gives; where none is given assume a typical UK "
+    "portion and say so in the notes. Set confidence to 'low' when the "
+    "description is too vague to size the meal."
+)
+
+_TEXT_MAX_CHARS = 500
+
+
+def _text_estimate_prompt(description: str) -> str:
+    text = " ".join(str(description or "").split())[:_TEXT_MAX_CHARS]
+    if not text:
+        raise ValueError("a meal description is required")
+    return f"{_TEXT_ESTIMATE_PROMPT}\n\nThe meal: {text}"
+
+
+def estimate_from_text(client: Any, model: str, description: str) -> dict[str, Any]:
+    """Structured macro estimate from a typed description (Claude, no image).
+
+    The same tool schema the photo path uses, so the browser fills the form
+    the same way — but with no image tokens, which makes it cheap enough to
+    run on every typed meal that has no macros yet.
+    """
+    response = client.messages.create(
+        model=model,
+        max_tokens=1200,
+        tools=[_ESTIMATE_TOOL],
+        tool_choice={"type": "tool", "name": _ESTIMATE_TOOL["name"]},
+        messages=[{"role": "user", "content": _text_estimate_prompt(description)}],
+    )
+    for block in response.content:
+        if getattr(block, "type", None) == "tool_use":
+            return _normalise_estimate(block.input)
+    raise RuntimeError("model returned no estimate")
+
+
+def estimate_from_text_gemini(api_key: str, model: str, description: str,
+                              timeout: float = 30) -> dict[str, Any]:
+    """Structured macro estimate from a typed description (Gemini REST)."""
+    if not (api_key or "").strip():
+        raise ValueError("GEMINI_API_KEY is not set")
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": _text_estimate_prompt(description)}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": _GEMINI_ESTIMATE_SCHEMA,
+            "temperature": 0.2,
+            "maxOutputTokens": 1200,
+        },
+    }
+    r = requests.post(
+        GEMINI_API_URL.format(model=model),
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key.strip()},
+        json=payload,
+        timeout=timeout,
+    )
+    if not r.ok:
+        detail = r.text[:400]
+        try:
+            detail = r.json().get("error", {}).get("message") or detail
+        except Exception:
+            pass
+        raise RuntimeError(f"Gemini API HTTP {r.status_code}: {detail}")
+    for cand in r.json().get("candidates") or []:
+        for part in (cand.get("content") or {}).get("parts") or []:
+            if part.get("text"):
+                try:
+                    parsed = json.loads(part["text"])
                 except json.JSONDecodeError as ex:
                     raise RuntimeError(f"Gemini returned invalid JSON: {ex}") from None
                 if isinstance(parsed, dict):
