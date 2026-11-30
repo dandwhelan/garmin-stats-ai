@@ -70,6 +70,7 @@ STRAIN_RHR_UP = 4      # morning check: resting HR up by this...
 STRAIN_HRV_DROP = 0.12 # ...and overnight HRV down by this fraction, together
 BASELINE_NIGHTS = 28
 MAX_NOTE = 500
+MEAL_BEFORE_RISE_MIN = 10   # prefilled eating time for a rise with no meal logged
 
 CHOICES = {
     "stress": ["Work", "Family", "Commute / driving", "Caffeine", "Social", "Worry", "Not sure"],
@@ -529,8 +530,13 @@ def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
         }
         if meal:
             item["meal_id"] = meal["id"]
-        elif _in_activity(peak_t, acts, pad_after_min=0):
-            item["explained_by"] = "activity"
+        else:
+            # Nothing logged for this rise: offer to log one, timed just
+            # before the climb started (where the detector looks for it).
+            eaten = max(base_t - pd.Timedelta(minutes=MEAL_BEFORE_RISE_MIN), t0)
+            item["meal_at"] = eaten.strftime("%Y-%m-%dT%H:%M")
+            if _in_activity(peak_t, acts, pad_after_min=0):
+                item["explained_by"] = "activity"
         out.append(item)
 
     # Lows.
@@ -1010,6 +1016,9 @@ def review_day(db_path: str, day: str, summary: dict[str, Any] | None = None,
             tag = day_tags.tag_for(a.get("choice", ""), a.get("note", ""))
             a["tag"] = tag
             a["tag_label"] = day_tags.tag_label(tag)
+            # "Ate something" on an unexplained rise → one tap to log it.
+            if m["kind"] == "glucose_rise" and m.get("meal_at") and tag in day_tags.INGESTED_TAGS:
+                m["can_log_meal"] = True
     return {
         "date": day,
         "moments": moments,

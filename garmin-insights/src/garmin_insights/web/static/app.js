@@ -3123,6 +3123,8 @@ async function saveMeal() {
     loadMealLog();
     loadCheckins();
     if (_foodInit) loadFood();
+    // The meal may explain a My Day moment (a glucose rise): reload that day.
+    if (_mydayDate && _mydayDate === eaten_at.slice(0, 10)) openMyDay(_mydayDate);
   } catch (e) {
     _mealStatus(`Save failed: ${e.message}`);
   }
@@ -8376,6 +8378,7 @@ function _mydayMoment(m, i) {
         <p class="myday-question">${_esc(m.question)}${answered ? ' <span class="myday-saved">✓ Saved</span>' : ''}</p>
         <div class="myday-choices">${chips}</div>
         <input type="text" class="myday-note" data-i="${i}" maxlength="500" value="${_esc(ans.note || '')}" placeholder="Add a detail (optional)">
+        ${m.can_log_meal ? `<button type="button" class="myday-log-meal" data-i="${i}">🍽️ Log what you ate</button>` : ''}
       </div>` : ''}
     </div></div>`;
 }
@@ -8418,6 +8421,8 @@ function _mydayRecount() {
 }
 
 function _mydayTimelineClick(e) {
+  const log = e.target.closest('.myday-log-meal');
+  if (log) { _mydayLogMeal(Number(log.dataset.i)); return; }
   const btn = e.target.closest('.myday-choice');
   if (!btn) return;
   const i = Number(btn.dataset.i);
@@ -8433,6 +8438,23 @@ function _mydaySaveNote(input) {
   const note = input.value.trim();
   if (note === ((m.answer && m.answer.note) || '')) return;
   _mydaySave(i, { note });
+}
+
+// A rise the user said they ate for: open the meal form at that time so the
+// answer turns into a logged meal (which then explains the rise for good).
+function _mydayLogMeal(i) {
+  const m = _mydayData?.moments?.[i];
+  if (!m?.meal_at) return;
+  setJournalSubtab('notes');
+  _resetMealForm();
+  const when = document.getElementById('meal-time');
+  if (when) when.value = m.meal_at;
+  loadMealLog();
+  const form = document.getElementById('meal-form');
+  form?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const desc = document.getElementById('meal-desc');
+  if (desc) { desc.value = ''; desc.focus({ preventScroll: true }); }
+  _mealStatus(`Logging what you ate around ${m.meal_at.slice(11, 16)} — type it, then Get stats.`);
 }
 
 function _mydayMoveMonth(delta) {

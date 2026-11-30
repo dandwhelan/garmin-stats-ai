@@ -76,6 +76,10 @@ _UNSURE = ("not sure", "unsure", "no idea", "dunno", "don't know", "?")
 
 TAG_LABELS = {t: label for t, label, _ in TAG_RULES} | {UNKNOWN: UNKNOWN_LABEL}
 
+# Answers that mean "I ate or drank something": a glucose rise explained by
+# one of these can become a logged meal in a tap.
+INGESTED_TAGS = frozenset({"food", "caffeine", "alcohol", "late_meal"})
+
 # Tags whose answer is a judgement about the reading, not a cause of it —
 # they explain the moment but say nothing about the user's day.
 _NON_CAUSAL = frozenset({"sensor_artefact", "felt_fine", UNKNOWN})
