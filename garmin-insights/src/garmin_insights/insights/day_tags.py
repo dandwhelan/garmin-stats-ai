@@ -12,11 +12,11 @@ makes three things possible, which is the whole point of answering:
 * **Learned choices** — ``learned_choices()`` puts the user's own most-used
   answers at the front of the chip list and promotes notes they keep
   retyping into chips of their own, so a recurring cause is one tap.
-* **A data fix** — ``artefact_windows()`` returns the times the user said a
-  glucose low was them lying on the sensor. ``glucose.load_flagged`` uses
-  those to exclude the readings, so a squashed sensor stops dragging the
-  day's time-in-range down. This is the one place an answer changes a
-  number rather than only adding context.
+* **A data fix** — ``artefact_anchors()`` returns the times the user said a
+  glucose low was them lying on the sensor. ``glucose.load_flagged`` grows
+  each one into the low episode actually in the readings and excludes it,
+  so a squashed sensor stops dragging the day's time-in-range down. This is
+  the one place an answer changes a number rather than only adding context.
 
 Nothing here hits the network or an LLM: it is keyword matching over the
 ``day_answers`` table.
@@ -83,11 +83,6 @@ INGESTED_TAGS = frozenset({"food", "caffeine", "alcohol", "late_meal"})
 # Tags whose answer is a judgement about the reading, not a cause of it —
 # they explain the moment but say nothing about the user's day.
 _NON_CAUSAL = frozenset({"sensor_artefact", "felt_fine", UNKNOWN})
-
-# A glucose low the user put down to sensor pressure: exclude this much of
-# the curve around the moment (which is stored only to the minute).
-ARTEFACT_BEFORE_MIN = 15
-ARTEFACT_AFTER_MIN = 45
 
 _MIN_NOTE_USES = 2       # a note this often becomes a chip of its own
 _MAX_LEARNED_CHIPS = 3
@@ -272,21 +267,20 @@ def learned_choices(db_path: str, builtin: dict[str, list[str]], days: int = PAT
 
 # -------------------------------------------------------- glucose data fix
 
-def artefact_windows(db_path: str, start: str, end: str) -> list[tuple[datetime, datetime]]:
-    """Local-time windows the user said were the sensor being lain on.
+def artefact_anchors(db_path: str, start: str, end: str) -> list[datetime]:
+    """Local times of the lows the user said were the sensor being lain on.
 
-    Fed to ``glucose.load_flagged`` so those readings stop counting against
-    time-in-range. Only ``glucose_low`` answers qualify: a rise is never
-    caused by sensor pressure.
+    Fed to ``glucose.apply_user_artefacts``, which grows each one into the
+    actual low episode in the readings, so those minutes stop counting
+    against time-in-range. Only ``glucose_low`` answers qualify: a rise is
+    never caused by sensor pressure.
     """
-    out: list[tuple[datetime, datetime]] = []
+    out: list[datetime] = []
     for r in _rows(db_path, start, end):
         if r["kind"] != "glucose_low" or r["tag"] != "sensor_artefact":
             continue
         try:
-            t = datetime.strptime(f"{r['date']} {r['moment_time']}", "%Y-%m-%d %H:%M")
+            out.append(datetime.strptime(f"{r['date']} {r['moment_time']}", "%Y-%m-%d %H:%M"))
         except (ValueError, TypeError):
             continue
-        out.append((t - timedelta(minutes=ARTEFACT_BEFORE_MIN),
-                    t + timedelta(minutes=ARTEFACT_AFTER_MIN)))
     return sorted(out)

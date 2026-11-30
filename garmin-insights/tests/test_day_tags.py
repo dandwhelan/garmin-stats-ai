@@ -145,8 +145,8 @@ def test_a_sensor_pressure_answer_excludes_those_readings(tmp_path):
     dr.save_answer(db, day, "glucose_low-1400", kind="glucose_low", moment_time="14:00",
                    label="Glucose low 3.2", choice="Lying on the sensor")
 
-    wins = day_tags.artefact_windows(db, day, day)
-    assert len(wins) == 1
+    anchors = day_tags.artefact_anchors(db, day, day)
+    assert len(anchors) == 1 and anchors[0].strftime("%H:%M") == "14:00"
     after = glucose.daily_metrics(db, day, day)[day]
     assert after["glucose_user_artefacts"] > 0
     assert after["glucose_below_pct"] == 0          # the dip no longer counts
@@ -156,6 +156,34 @@ def test_a_sensor_pressure_answer_excludes_those_readings(tmp_path):
     assert "sensor pressure left out" in text
 
 
+def test_the_excluded_stretch_is_the_low_itself_not_a_flat_hour(tmp_path):
+    """A 20-minute low must not cost an hour of the day's coverage: six of
+    those answers in a day used to push it under the 50% coverage gate."""
+    from garmin_insights.insights import glucose as g
+
+    day = (datetime.now().date() - timedelta(days=2)).isoformat()
+    db = _db(tmp_path)
+    rows = []
+    t = pd.Timestamp(f"{day}T00:00")
+    while t < pd.Timestamp(f"{day}T23:55"):
+        dip = pd.Timestamp(f"{day}T14:00") <= t < pd.Timestamp(f"{day}T14:20")
+        rows.append((t.strftime("%H:%M"), 3.2 if dip else 6.0))
+        t += pd.Timedelta(minutes=5)
+    _glucose_rows(db, day, rows)
+    dr.save_answer(db, day, "glucose_low-1400", kind="glucose_low", moment_time="14:00",
+                   label="Glucose low 3.2", choice="Lying on the sensor")
+
+    df = g.load_flagged(db, day, day)
+    same_day = df["local"].dt.strftime("%Y-%m-%d") == day
+    flagged = df.loc[same_day & df["user_artefact"].astype(bool), "local"]
+    # The 20-minute low plus a 10-minute shoulder each side, not 60 minutes.
+    span = (flagged.max() - flagged.min()).total_seconds() / 60
+    assert 20 <= span <= 40, span
+    assert flagged.min().strftime("%H:%M") >= "13:50"
+    assert flagged.max().strftime("%H:%M") <= "14:30"
+    assert g.daily_metrics(db, day, day)[day]["glucose_below_pct"] == 0
+
+
 def test_a_felt_fine_answer_changes_no_numbers(tmp_path):
     day = (datetime.now().date() - timedelta(days=2)).isoformat()
     db = _db(tmp_path)
@@ -163,7 +191,7 @@ def test_a_felt_fine_answer_changes_no_numbers(tmp_path):
                             for h in range(24) for m in (0, 15, 30, 45)])
     dr.save_answer(db, day, "glucose_low-1400", kind="glucose_low", moment_time="14:00",
                    label="Glucose low 3.5", choice="Felt fine")
-    assert day_tags.artefact_windows(db, day, day) == []
+    assert day_tags.artefact_anchors(db, day, day) == []
     assert glucose.daily_metrics(db, day, day)[day]["glucose_below_pct"] > 0
 
 

@@ -234,7 +234,7 @@ def _glucose_frame(db_path: str, start: str, end: str) -> pd.DataFrame:
         return df
     df = glucose.flag_quality(df)
     return glucose.apply_user_artefacts(
-        df, day_tags.artefact_windows(db_path, s.strftime("%Y-%m-%d"), e.strftime("%Y-%m-%d")))
+        df, day_tags.artefact_anchors(db_path, s.strftime("%Y-%m-%d"), e.strftime("%Y-%m-%d")))
 
 
 def _sleep_nights(db_path: str, start: str, end: str) -> pd.DataFrame:
