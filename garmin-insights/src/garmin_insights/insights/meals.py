@@ -251,7 +251,10 @@ def daily_meal_metrics(db_path: str, start: str, end: str) -> dict[str, dict[str
 def recent_staples(db_path: str, limit: int = 10, days: int = 365) -> list[dict[str, Any]]:
     """Most-logged meals of the last ``days`` — one-tap re-log chips (top 10).
 
-    Uses the latest macros for each description (case-insensitive).
+    Uses the latest macros for each description (case-insensitive). The join
+    is on the newest **row id**, not the newest timestamp: three helpings
+    logged at the same minute share one ``MAX(eaten_at)`` and used to come
+    back as three identical chips.
     """
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     conn = _conn(db_path)
@@ -259,9 +262,10 @@ def recent_staples(db_path: str, limit: int = 10, days: int = 365) -> list[dict[
         rows = conn.execute(
             """
             SELECT m.* , c.n FROM meals m
-            JOIN (SELECT lower(description) AS d, COUNT(*) AS n, MAX(eaten_at) AS last
+            JOIN (SELECT lower(description) AS d, COUNT(*) AS n,
+                         MAX(eaten_at) AS last, MAX(id) AS newest
                   FROM meals WHERE date >= ? GROUP BY lower(description)) c
-              ON lower(m.description) = c.d AND m.eaten_at = c.last
+              ON m.id = c.newest
             ORDER BY c.n DESC, c.last DESC LIMIT ?
             """,
             (since, limit),
@@ -270,8 +274,30 @@ def recent_staples(db_path: str, limit: int = 10, days: int = 365) -> list[dict[
         conn.close()
     return [
         {k: r[k] for k in ("description", *MACRO_FIELDS, "tags", "n") if r[k] is not None}
+        | {"short": display_name(r["description"])}
         for r in rows
     ]
+
+
+# A chip or a list row wants a name, not a paragraph. Photo estimates used to
+# write whole sentences, so shorten for display while the full text stays in
+# the database (the AI and the plant counter both read it).
+_NAME_MAX = 38
+_NAME_MIN = 12
+_NAME_SPLITS = (",", " followed by ", " alongside ", " served with ", " and a ", " with ")
+
+
+def display_name(description: str, limit: int = _NAME_MAX) -> str:
+    """A short label for ``description`` — its first clause, else truncated."""
+    text = " ".join(str(description or "").split())
+    if len(text) <= limit:
+        return text
+    for sep in _NAME_SPLITS:
+        head = text.split(sep, 1)[0].strip(" .;:-")
+        if _NAME_MIN <= len(head) <= limit:
+            return head
+    cut = text[:limit].rsplit(" ", 1)[0].strip(" ,.;:-")
+    return (cut or text[:limit].strip()) + "\u2026"
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +365,7 @@ def suggest_meals(db_path: str, query: str, limit: int = _SUGGEST_LIMIT,
         entry = {k: v for k, v in g.items() if v is not None}
         entry |= {f: v for f, v in macros.items() if v is not None}
         entry["source"] = "history"
+        entry["short"] = display_name(entry["description"])
         entry["has_macros"] = any(v is not None for v in macros.values())
         out.append(entry)
     # Most recent first, then (stably) most-logged; a meal with macros beats
@@ -398,7 +425,16 @@ _ESTIMATE_TOOL = {
     "input_schema": {
         "type": "object",
         "properties": {
-            "description": {"type": "string", "description": "Short meal name, e.g. 'Porridge with banana and honey'."},
+            "description": {
+                "type": "string",
+                "description": ("SHORT meal name for a list: 2-6 words, at most 38 characters "
+                                "(e.g. 'Street taco with salsa', 'Yogurt bowl with granola'). "
+                                "Never a sentence, and no portion detail - that goes in items and detail."),
+            },
+            "detail": {
+                "type": "string",
+                "description": "The full description of what was eaten, one sentence.",
+            },
             "items": {
                 "type": "array",
                 "items": {
@@ -432,7 +468,9 @@ _ESTIMATE_PROMPT = (
     "Estimate this meal for a personal food log that is compared against a "
     "continuous glucose monitor. Identify each item and its likely portion in "
     "grams, then total the carbohydrate, sugar, protein, fat, fibre and kcal. "
-    "Prefer typical UK portions when unsure and say what you were unsure of."
+    "Prefer typical UK portions when unsure and say what you were unsure of. "
+    "Name the meal in 2-6 words, as it would read in a list ('Street taco with "
+    "salsa'); put the full description in 'detail' and the items in 'items'."
 )
 
 _ESTIMATE_MULTI_NOTE = (
@@ -452,6 +490,7 @@ _GEMINI_ESTIMATE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
         "description": {"type": "STRING"},
+        "detail": {"type": "STRING"},
         "items": {
             "type": "ARRAY",
             "items": {
@@ -508,6 +547,12 @@ def _normalise_estimate(est: dict[str, Any]) -> dict[str, Any]:
         if f in out:
             out[f] = _clean_macro(out[f])
     out["tags"] = [str(t).lower() for t in out.get("tags") or []][:8]
+    # Models drift back into sentences; keep the long version as the detail
+    # so the log stays readable whatever comes back.
+    name = " ".join(str(out.get("description") or "").split())
+    if len(name) > _NAME_MAX:
+        out.setdefault("detail", name)
+        out["description"] = display_name(name)
     return out
 
 

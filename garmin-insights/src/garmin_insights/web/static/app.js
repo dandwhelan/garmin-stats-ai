@@ -2977,6 +2977,12 @@ let _mealEditId = null;
 let _mealSource = 'manual';
 let _mealEstimate = null;
 
+// Fallback shortener for text the server did not label (a meal list row).
+function _mealShort(text, n = 64) {
+  const t = String(text || '');
+  return t.length > n ? t.slice(0, n - 1) + '\u2026' : t;
+}
+
 function _localNowInput() {
   const d = new Date();
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -3020,13 +3026,21 @@ async function loadMealLog() {
     const staples = document.getElementById('meal-staples');
     const stapleRows = data.staples || [];
     const quickSaveOn = localStorage.getItem('meal-quick-save') === '1';
+    // One scrollable line of short chips: these used to be whole sentences
+    // wrapped over half the card.
     staples.innerHTML = stapleRows.length
-      ? `<small class="journal-hint" style="margin:auto 4px auto 0">Quick re-log:</small>` +
-        `<label class="meal-quick-toggle" title="When ticked, tapping a meal chip logs it right now in one tap">` +
-          `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
-        `</label>` +
+      ? `<div class="meal-staples-head">` +
+          `<small class="journal-hint">Quick re-log</small>` +
+          `<label class="meal-quick-toggle" title="When ticked, tapping a meal chip logs it right now in one tap">` +
+            `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
+          `</label>` +
+        `</div>` +
+        `<div class="meal-staples-strip">` +
         stapleRows.map((s, i) =>
-          `<button type="button" class="meal-chip" data-i="${i}">${escapeHtml(s.description)}<small>${s.n}×</small></button>`).join('')
+          `<button type="button" class="meal-chip" data-i="${i}" title="${escapeHtml(s.description)}">` +
+            `<span>${escapeHtml(s.short || s.description)}</span>` +
+            `${s.n > 1 ? `<small>${s.n}×</small>` : ''}</button>`).join('') +
+        `</div>`
       : '';
     const quickToggle = document.getElementById('meal-quick-save');
     if (quickToggle) {
@@ -3053,7 +3067,8 @@ async function loadMealLog() {
     list.innerHTML = (data.meals || []).length
       ? data.meals.map(m => `<div class="meal-item" data-id="${m.id}">` +
           `<span class="meal-when">${escapeHtml(m.eaten_at.slice(11, 16))}</span>` +
-          `<span class="meal-name">${escapeHtml(m.description)}${m.carbs_g != null ? ` · ${m.carbs_g} g carbs` : ''}</span>` +
+          `<span class="meal-name" title="${escapeHtml(m.description)}">${escapeHtml(_mealShort(m.description, 46))}` +
+          `${m.carbs_g != null ? ` · ${m.carbs_g} g carbs` : ''}</span>` +
           `${data.glucose_available ? _respChip(m.response, mealUnit) : ''}` +
           `<button type="button" data-act="edit">Edit</button><button type="button" data-act="del">Delete</button></div>`).join('')
       : `<small class="journal-hint">No meals logged on ${escapeHtml(day)}.</small>`;
@@ -3119,11 +3134,6 @@ async function saveMeal() {
 let _mealSuggestTimer = null;
 let _mealSuggestRows = [];
 
-function _mealShort(text, n = 64) {
-  const t = String(text || '');
-  return t.length > n ? t.slice(0, n - 1) + '…' : t;
-}
-
 function _mealMacroSummary(m) {
   const bits = [];
   if (m.kcal != null) bits.push(`${Math.round(m.kcal)} kcal`);
@@ -3153,7 +3163,7 @@ async function fetchMealSuggestions() {
     if (!_mealSuggestRows.length) { _hideMealSuggest(); return; }
     box.innerHTML = `<small class="journal-hint">Logged before — tap to reuse its macros:</small>` +
       _mealSuggestRows.map((m, i) => `<button type="button" class="meal-suggest-row" data-i="${i}">
-        <span class="meal-suggest-desc">${escapeHtml(_mealShort(m.description))}</span>
+        <span class="meal-suggest-desc">${escapeHtml(m.short || _mealShort(m.description))}</span>
         <span class="meal-suggest-macros">${escapeHtml(_mealMacroSummary(m) || 'no macros saved')}${m.n > 1 ? ` · ${m.n}×` : ''}</span>
       </button>`).join('');
     box.hidden = false;

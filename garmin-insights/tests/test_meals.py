@@ -229,6 +229,39 @@ def test_estimate_from_photo_forces_tool_and_cleans(tmp_path):
     assert "with honey" in call["messages"][0]["content"][1]["text"]
 
 
+def test_display_name_takes_the_first_clause():
+    d = meals.display_name
+    assert d("Cappuccino with whole milk") == "Cappuccino with whole milk"   # already short
+    assert d("One small street-style taco with meat, salsa, and a corn tortilla") == \
+        "One small street-style taco with meat"
+    assert d("Yogurt bowl with granola, chia seeds, raspberries, and blueberries") == \
+        "Yogurt bowl with granola"
+    # No usable clause break: truncate on a word boundary with an ellipsis.
+    long_one = d("Small flat white coffee in a take-away paper cup with lid removed")
+    assert long_one.endswith("\u2026") and len(long_one) <= 39
+
+
+def test_recent_staples_dedupes_helpings_logged_in_the_same_minute(tmp_path):
+    db = str(tmp_path / "m.db")
+    day = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    for _ in range(3):   # three tacos, one timestamp
+        meals.save_meal(db, {"eaten_at": f"{day}T19:31", "description": "Street taco", "carbs_g": 20})
+    meals.save_meal(db, {"eaten_at": f"{day}T20:00", "description": "Apple"})
+    rows = meals.recent_staples(db)
+    assert [r["description"] for r in rows] == ["Street taco", "Apple"]
+    assert rows[0]["n"] == 3 and rows[0]["short"] == "Street taco"
+
+
+def test_estimate_shortens_a_sentence_name_and_keeps_the_detail(tmp_path):
+    sentence = ("One small street-style taco with meat, salsa, and a corn tortilla, "
+                "served with a lime wedge")
+    client = _FakeClient({"description": sentence, "carbs_g": 20, "protein_g": 9,
+                          "fat_g": 7, "kcal": 180, "confidence": "medium"})
+    est = meals.estimate_from_text(client, "m", "a taco")
+    assert est["description"] == "One small street-style taco with meat"
+    assert est["detail"] == sentence
+
+
 def test_estimate_from_text_needs_no_image(tmp_path):
     client = _FakeClient({"description": "Toast and eggs", "carbs_g": 30.44, "protein_g": 18,
                           "fat_g": 12, "kcal": 340, "confidence": "medium", "tags": ["Protein"]})
