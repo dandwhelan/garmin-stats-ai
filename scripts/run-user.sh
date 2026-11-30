@@ -62,6 +62,10 @@ is_alive() {
     return 1
 }
 
+# glibc hands every thread its own 64 MB malloc arena; the web server's
+# executor threads make several, and this Pi runs five Python processes.
+export MALLOC_ARENA_MAX=2
+
 TS="$(date '+%Y-%m-%d %H:%M:%S')"
 
 # Fetcher: infinite poll loop

@@ -18,14 +18,28 @@ not-significant, rather than crashing a chart render.
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Any, Sequence
 
 import numpy as np
 
-try:  # SciPy is a transitive dependency of the analysis stack.
-    from scipy import stats as _scipy_stats
-except Exception:  # pragma: no cover - defensive: never break a render
-    _scipy_stats = None
+# SciPy costs ~63 MB of RSS to import — more than pandas and numpy together,
+# and this app runs three long-lived Python processes on a 6 GB Pi. Nothing
+# imports it until a p-value is actually wanted, which most requests
+# (dashboard, journal, meal list) never do.
+_SCIPY_UNSET = object()
+_scipy_cache: Any = _SCIPY_UNSET
+
+
+def scipy_stats() -> Any:
+    """``scipy.stats`` on first use, or ``None`` when SciPy is unavailable."""
+    global _scipy_cache
+    if _scipy_cache is _SCIPY_UNSET:
+        try:
+            from scipy import stats as _stats
+        except Exception:  # pragma: no cover - defensive: never break a render
+            _stats = None
+        _scipy_cache = _stats
+    return _scipy_cache
 
 # Pairs with fewer complete observations than this are reported with r=None;
 # a Pearson r on a handful of points is meaningless.
@@ -98,8 +112,9 @@ def pearson_r_p(
     n = int(ax.size)
     if n < 3 or np.std(ax) == 0 or np.std(ay) == 0:
         return None, None, n
-    if _scipy_stats is not None:
-        r, p = _scipy_stats.pearsonr(ax, ay)
+    _stats = scipy_stats()
+    if _stats is not None:
+        r, p = _stats.pearsonr(ax, ay)
         return float(r), float(p), n
     # Fallback: r without a p-value (treated as not-significant downstream).
     r = float(np.corrcoef(ax, ay)[0, 1])

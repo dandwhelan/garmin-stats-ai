@@ -42,10 +42,7 @@ from garmin_insights.stats_utils import (
     finalize_correlations,
 )
 
-try:
-    from scipy import stats as _scipy_stats
-except Exception:  # pragma: no cover - defensive fallback
-    _scipy_stats = None
+from garmin_insights.stats_utils import scipy_stats
 
 logger = logging.getLogger(__name__)
 
@@ -898,8 +895,8 @@ def _spearman_r_p(
     n = int(ax.size)
     if n < 4 or np.std(ax) == 0 or np.std(ay) == 0:
         return None, None, n
-    if _scipy_stats is not None:
-        r, p = _scipy_stats.spearmanr(ax, ay)
+    if scipy_stats() is not None:
+        r, p = scipy_stats().spearmanr(ax, ay)
         r_f = float(r)
         p_f = float(p)
         if np.isnan(r_f):

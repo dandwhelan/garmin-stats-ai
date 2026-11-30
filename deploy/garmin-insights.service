@@ -9,6 +9,9 @@ User=pi
 Group=pi
 WorkingDirectory=/home/pi/garmin-stats-ai
 EnvironmentFile=/home/pi/garmin-stats-ai/.env
+# glibc allocates a 64 MB arena per thread by default; this app is
+# memory-bound on a Pi long before it is allocator-bound.
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/home/pi/garmin-stats-ai/.venv/bin/garmin-insights web
 Restart=on-failure
 RestartSec=5

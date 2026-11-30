@@ -37,10 +37,7 @@ import pandas as pd
 
 from garmin_insights.insights import glucose, meals
 
-try:
-    from scipy import stats as _scipy_stats
-except Exception:  # pragma: no cover - optional fallback
-    _scipy_stats = None
+from garmin_insights.stats_utils import scipy_stats
 
 logger = logging.getLogger(__name__)
 
@@ -77,14 +74,14 @@ _PHASE_ALIASES = {
 # ---------------------------------------------------------------------------
 def _welch_p(a: list[float], b: list[float]) -> float | None:
     """Two-sided Welch's t-test p-value, or None when unavailable/degenerate."""
-    if _scipy_stats is None or len(a) < 2 or len(b) < 2:
+    if scipy_stats() is None or len(a) < 2 or len(b) < 2:
         return None
     if float(np.ptp(a)) == 0.0 and float(np.ptp(b)) == 0.0:
         return None
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            _, p = _scipy_stats.ttest_ind(a, b, equal_var=False)
+            _, p = scipy_stats().ttest_ind(a, b, equal_var=False)
         p = float(p)
         return p if np.isfinite(p) else None
     except Exception:

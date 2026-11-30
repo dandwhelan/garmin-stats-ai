@@ -24,9 +24,9 @@ import garmin_insights.stats_utils as stats_utils
 def no_scipy(monkeypatch):
     """Reload stats_utils with the scipy import forced to fail.
 
-    Patching the module-level ``_scipy_stats`` to None would be simpler, but
-    reloading also exercises the try/except import itself — the thing that
-    actually runs on a SciPy-less box.
+    Patching ``scipy_stats`` to return None would be simpler, but reloading
+    clears the lazy accessor's cache and exercises the try/except import
+    itself — the thing that actually runs on a SciPy-less box.
     """
     real_import = importlib.__import__
 
@@ -40,7 +40,7 @@ def no_scipy(monkeypatch):
     monkeypatch.delitem(sys.modules, "scipy.stats", raising=False)
 
     module = importlib.reload(stats_utils)
-    assert module._scipy_stats is None, "fixture failed to block the scipy import"
+    assert module.scipy_stats() is None, "fixture failed to block the scipy import"
     yield module
 
     # Restore the real module for every other test in the session.
@@ -135,7 +135,7 @@ def test_finalize_leaves_p_none_and_does_not_round_it(no_scipy):
 def test_scipy_path_is_restored_after_the_fixture():
     """Guards the fixture itself — a leaked monkeypatch would silently turn
     every other correlation test in the session into a fallback test."""
-    assert stats_utils._scipy_stats is not None
+    assert stats_utils.scipy_stats() is not None
     x = np.arange(20.0)
     _r, p, _n = stats_utils.pearson_r_p(x, x * 3)
     assert p is not None
