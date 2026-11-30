@@ -507,19 +507,56 @@ def flag_quality(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def apply_user_artefacts(df: pd.DataFrame, windows: Sequence[tuple[Any, Any]]) -> pd.DataFrame:
-    """Mark readings inside user-flagged local windows as ``user_artefact``.
+# A user-flagged artefact excludes the low episode ITSELF, found in the data
+# around the answer's time, plus a short shoulder each side for the descent
+# and the recovery. A flat window per answer was too blunt: six answers in a
+# day removed six hours and pushed the day under the coverage gate.
+_ARTEFACT_MARGIN_MIN = 10    # shoulder either side of the low run
+_ARTEFACT_SEARCH_MIN = 30    # how far from the answer to look for that run
+_ARTEFACT_MAX_MIN = 120      # a pressure low longer than this is something else
 
-    These are lows the user said in "How was my day?" were them lying on the
-    sensor: real pressure drops the compression detector missed. They are
-    excluded from every glucose number the same way compression lows are.
+
+def _artefact_span(local: pd.Series, mmol: np.ndarray, anchor: pd.Timestamp,
+                   ) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """The stretch to exclude for one "lying on the sensor" answer."""
+    margin = pd.Timedelta(minutes=_ARTEFACT_MARGIN_MIN)
+    below = mmol < TIGHT_LOW_MMOL
+    near = ((local >= anchor - pd.Timedelta(minutes=_ARTEFACT_SEARCH_MIN))
+            & (local <= anchor + pd.Timedelta(minutes=_ARTEFACT_SEARCH_MIN))).to_numpy()
+    hits = np.flatnonzero(near & below)
+    if not hits.size:
+        # The readings moved (or the low was never under the limit): fall back
+        # to the shoulders alone rather than guessing at an episode.
+        return anchor - margin, anchor + margin
+    i, j = int(hits[0]), int(hits[-1])
+    while i - 1 >= 0 and below[i - 1]:
+        i -= 1
+    while j + 1 < len(below) and below[j + 1]:
+        j += 1
+    start, end = local.iloc[i] - margin, local.iloc[j] + margin
+    if end - start > pd.Timedelta(minutes=_ARTEFACT_MAX_MIN):
+        end = start + pd.Timedelta(minutes=_ARTEFACT_MAX_MIN)
+    return start, end
+
+
+def apply_user_artefacts(df: pd.DataFrame, anchors: Sequence[Any]) -> pd.DataFrame:
+    """Mark the low episodes the user put down to lying on the sensor.
+
+    ``anchors`` are the local times of ``glucose_low`` moments answered that
+    way in "How was my day?" — real pressure drops the compression detector
+    missed. Each anchor is grown into the actual run of readings under
+    ``TIGHT_LOW_MMOL`` around it, so a 20-minute low costs 40 minutes of the
+    day and not a flat hour. Excluded from every glucose number exactly as a
+    detected compression low is.
     """
-    if df.empty or not windows:
+    if df.empty or not len(anchors):
         return df
-    local = pd.to_datetime(df["local"])
+    local = pd.to_datetime(df["local"]).reset_index(drop=True)
+    mmol = df["mmol"].to_numpy()
     flag = df["user_artefact"].astype(bool).to_numpy().copy()
-    for a, b in windows:
-        flag |= ((local >= pd.Timestamp(a)) & (local <= pd.Timestamp(b))).to_numpy()
+    for anchor in anchors:
+        start, end = _artefact_span(local, mmol, pd.Timestamp(anchor))
+        flag |= ((local >= start) & (local <= end)).to_numpy()
     df = df.copy()
     df["user_artefact"] = flag
     return df
@@ -670,7 +707,7 @@ def _utc_window(start: str, end: str, pad_days: int = 0) -> tuple[datetime, date
 
 
 def load_flagged(db_path: str, start: str, end: str,
-                 user_artefacts: Sequence[tuple[Any, Any]] | None = None) -> pd.DataFrame:
+                 user_artefacts: Sequence[Any] | None = None) -> pd.DataFrame:
     """Flagged readings covering local days [start, end].
 
     Loads 15 extra days before ``start`` so a sensor that began before the
@@ -683,9 +720,9 @@ def load_flagged(db_path: str, start: str, end: str,
         return flag_quality(df)
     df = flag_quality(df)
     if user_artefacts is None:
-        from garmin_insights.insights.day_tags import artefact_windows
+        from garmin_insights.insights.day_tags import artefact_anchors
         lead = (datetime.strptime(start, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
-        user_artefacts = artefact_windows(db_path, lead, end)
+        user_artefacts = artefact_anchors(db_path, lead, end)
     df = apply_user_artefacts(df, user_artefacts)
     day = df["local"].dt.strftime("%Y-%m-%d")
     return df[(day >= start) & (day <= end)].reset_index(drop=True)
