@@ -301,3 +301,19 @@ def test_day_summary_sentences(tmp_path):
     dr.save_answer(db, DAY, stress["key"], kind="stress", moment_time=stress["time"], choice="Work")
     text = " ".join(x["text"] for x in dr.review_day(db, DAY)["recap"]["summary"])
     assert "You said: Work." in text
+
+
+def test_a_rise_while_asleep_is_not_asked_about(tmp_path):
+    """Overnight rises were the biggest source of "Not sure" answers: the
+    user was asleep, so there is nothing for them to tell us."""
+    db = _db(tmp_path)
+    _nights(db, [_tonight(20, 50, 50)])
+    # 02:00-03:00 is inside the 23:00-07:00 sleep window; 16:00 is not.
+    _glucose(db, DAY, {("02:00", "03:00"): 9.0, ("16:00", "16:40"): 9.0})
+    rises = _kinds(dr.review_day(db, DAY)["moments"], "glucose_rise")
+    by_time = {m["time"]: m for m in rises}
+    asleep = next(m for t, m in by_time.items() if t < "07:00")
+    assert "question" not in asleep and asleep["explained_by"] == "asleep"
+    assert "while asleep" in asleep["detail"] and asleep["tone"] == "neutral"
+    awake = next(m for t, m in by_time.items() if t > "12:00")
+    assert awake["question"] and awake.get("meal_at")

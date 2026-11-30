@@ -1658,7 +1658,13 @@ def get_all_tools_anthropic(handler: QueryToolHandler) -> list[dict]:
             "description": (
                 "Compare a health metric on days with vs without a specific lifestyle behavior. "
                 "Uses a statistical t-test to determine significance. "
-                "Example: compare sleep score on alcohol vs non-alcohol nights."
+                "Example: compare sleep score on alcohol vs non-alcohol nights. "
+                "ALWAYS read the `confounders` block before reporting a result: "
+                "`alcohol_controlled` repeats the test with drinking days removed, and when its "
+                "`explains_the_effect` is true the behaviour only looked helpful because those were "
+                "the days off the drink - say so instead of crediting the behaviour. "
+                "`co_occurs_with` lists behaviours logged on most of the same days (Jaccard >= 70%); "
+                "report those as ONE finding, never as separate independent effects."
             ),
             "input_schema": {
                 "type": "object",

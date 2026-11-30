@@ -528,7 +528,13 @@ def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
             "rise": round(hi - lo, 1), "peak": round(hi, 1),
             "early_sensor": bool(early.get(peak_t, False)),
         }
-        if meal:
+        if _asleep_mask(pd.DatetimeIndex([base_t, peak_t]), day, data).all():
+            # Asleep for the whole climb: there is no answer to give, and
+            # overnight rises were the biggest source of "Not sure".
+            item["explained_by"] = "asleep"
+            item["tone"] = "neutral"
+            item["detail"] += " · while asleep"
+        elif meal:
             item["meal_id"] = meal["id"]
         else:
             # Nothing logged for this rise: offer to log one, timed just

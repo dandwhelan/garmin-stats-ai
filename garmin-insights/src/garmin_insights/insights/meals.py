@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS meals (
     description TEXT NOT NULL,
     carbs_g REAL, sugar_g REAL, protein_g REAL, fat_g REAL, fibre_g REAL, kcal REAL,
     tags TEXT,
+    servings REAL NOT NULL DEFAULT 1,
     source TEXT NOT NULL DEFAULT 'manual',
     estimate_json TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -116,6 +117,10 @@ def _conn(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA_SQL)
+    # Added after the table shipped: three helpings used to be three rows.
+    if "servings" not in {r[1] for r in conn.execute("PRAGMA table_info(meals)")}:
+        conn.execute("ALTER TABLE meals ADD COLUMN servings REAL NOT NULL DEFAULT 1")
+        conn.commit()
     return conn
 
 
@@ -140,6 +145,22 @@ def _clean_macro(v: Any) -> float | None:
     return round(f, 1) if np.isfinite(f) and 0 <= f < 10000 else None
 
 
+def _clean_servings(v: Any) -> float:
+    """How many portions this one row stands for (0.25-20, default 1).
+
+    The macros stored are the TOTAL for all of them, so three tacos are one
+    row with ``servings=3`` — not three rows that each claim the same
+    glucose rise.
+    """
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return 1.0
+    if not np.isfinite(f) or not 0.25 <= f <= 20:
+        return 1.0
+    return round(f, 2)
+
+
 def save_meal(db_path: str, meal: dict[str, Any], meal_id: int | None = None) -> int:
     eaten_at = normalise_eaten_at(meal.get("eaten_at", ""))
     description = str(meal.get("description") or "").strip()[:300]
@@ -153,21 +174,23 @@ def save_meal(db_path: str, meal: dict[str, Any], meal_id: int | None = None) ->
     values = (
         eaten_at, eaten_at[:10], description,
         *(_clean_macro(meal.get(f)) for f in MACRO_FIELDS),
-        (tags or None), source, json.dumps(estimate) if estimate else None,
+        (tags or None), _clean_servings(meal.get("servings", 1)), source,
+        json.dumps(estimate) if estimate else None,
     )
     conn = _conn(db_path)
     try:
         if meal_id is None:
             cur = conn.execute(
                 "INSERT INTO meals (eaten_at, date, description, carbs_g, sugar_g, protein_g, "
-                "fat_g, fibre_g, kcal, tags, source, estimate_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "fat_g, fibre_g, kcal, tags, servings, source, estimate_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 values,
             )
             conn.commit()
             return int(cur.lastrowid)
         cur = conn.execute(
             "UPDATE meals SET eaten_at=?, date=?, description=?, carbs_g=?, sugar_g=?, protein_g=?, "
-            "fat_g=?, fibre_g=?, kcal=?, tags=?, source=?, estimate_json=? WHERE id=?",
+            "fat_g=?, fibre_g=?, kcal=?, tags=?, servings=?, source=?, estimate_json=? WHERE id=?",
             (*values, meal_id),
         )
         conn.commit()

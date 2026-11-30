@@ -167,6 +167,7 @@ class MealRequest(BaseModel):
     fibre_g: float | None = None
     kcal: float | None = None
     tags: list[str] | None = None
+    servings: float = 1
     source: str = "manual"
     estimate: dict | None = None
 

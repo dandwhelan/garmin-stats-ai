@@ -25,7 +25,7 @@
       document.documentElement.lang = lang === 'zh-CN' ? 'zh-CN' : 'en';
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261130e" />
+  <link rel="stylesheet" href="/static/style.css?v=20261130f" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -1020,6 +1020,7 @@
           <div class="meal-row">
             <label>When <input type="datetime-local" id="meal-time"></label>
             <label class="meal-desc">What <input type="text" id="meal-desc" maxlength="300" autocomplete="off" placeholder="e.g. 2 slices wholemeal toast, 2 eggs — then press Get stats"></label>
+            <label class="meal-servings-label" title="How many portions this entry covers — the macros scale with it, so three of the same thing is one entry, not three">× <input type="number" id="meal-servings" min="0.25" max="20" step="0.5" value="1"></label>
             <div id="meal-suggest" class="meal-suggest" hidden></div>
           </div>
           <div class="journal-actions meal-tools meal-photo-bar">
@@ -1295,6 +1296,6 @@
   </aside>
 
   <script src="/static/i18n.js?v=20261129r"></script>
-  <script src="/static/app.js?v=20261130e"></script>
+  <script src="/static/app.js?v=20261130f"></script>
 </body>
 </html>

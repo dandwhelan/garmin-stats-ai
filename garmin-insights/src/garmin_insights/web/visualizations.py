@@ -17,6 +17,7 @@ import pandas as pd
 
 from garmin_insights.db.sqlite_repo import utc_to_local_day
 from garmin_insights.tools.analysis_tools import journal_active_dates
+from garmin_insights.tools.analysis_tools import ALCOHOL_BEHAVIOR
 from garmin_insights.stats_utils import (
     NEXT_DAY_LAG_METRICS,
     correlate_pair,
@@ -341,6 +342,18 @@ class VisualizationService:
             for d in active_dates
         }
 
+        # Alcohol has by far the largest effect in this data set, so any
+        # behaviour that happens to fall on non-drinking days inherits it.
+        # Drinking days are removed for a second pass, and a behaviour whose
+        # effect halves is flagged rather than shown as its own finding.
+        alcohol_dates = set(lj[lj["behavior"] == ALCOHOL_BEHAVIOR]["date"])
+        alcohol_next = {
+            (datetime.strptime(d[:10], "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+            for d in alcohol_dates
+        }
+        by_behavior = {b: set(lj[lj["behavior"] == b]["date"])
+                       for b in lj["behavior"].dropna().unique().tolist()}
+
         results = []
         for behavior in sorted(lj["behavior"].dropna().unique().tolist()):
             with_dates = set(lj[lj["behavior"] == behavior]["date"])
@@ -380,6 +393,28 @@ class VisualizationService:
                     if w_mean is not None and wo_mean is not None
                     else None
                 )
+            # Same days as another habit? Then it is one finding, not two.
+            overlaps = []
+            for other, other_dates in by_behavior.items():
+                if other == behavior or len(other_dates) < min_occurrences:
+                    continue
+                both = len(with_dates & other_dates)
+                either = len(with_dates | other_dates)
+                if both >= 5 and either and both / either >= 0.7:
+                    overlaps.append({"behavior": other, "overlap_pct": round(both / either * 100)})
+            if overlaps:
+                row["overlaps"] = sorted(overlaps, key=lambda o: -o["overlap_pct"])[:3]
+
+            if behavior != ALCOHOL_BEHAVIOR and row.get("sleep_delta") is not None:
+                sober_with = ds[ds["date"].isin(next_dates - alcohol_next)]["sleepScore"].dropna()
+                sober_without = ds[ds["date"].isin(active_next - next_dates - alcohol_next)]["sleepScore"].dropna()
+                if len(sober_with) >= 5 and len(sober_without) >= 5:
+                    sober_delta = float(sober_with.mean()) - float(sober_without.mean())
+                    row["sleep_delta_sober"] = round(sober_delta, 1)
+                    row["alcohol_confounded"] = bool(
+                        abs(row["sleep_delta"]) >= 1.5
+                        and abs(sober_delta) < abs(row["sleep_delta"]) / 2
+                    )
             results.append(row)
         results.sort(key=lambda r: abs(r.get("sleep_delta") or 0), reverse=True)
         return results
