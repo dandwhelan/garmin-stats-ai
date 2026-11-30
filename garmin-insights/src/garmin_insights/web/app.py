@@ -171,6 +171,11 @@ class MealRequest(BaseModel):
     estimate: dict | None = None
 
 
+class MealTextEstimateRequest(BaseModel):
+    user: str = "default"
+    description: str
+
+
 class MealImage(BaseModel):
     image_b64: str
     media_type: str = "image/jpeg"
@@ -1302,6 +1307,74 @@ async def meals_estimate(req: MealEstimateRequest):
         raise HTTPException(status_code=400, detail=str(ex))
     except Exception as ex:
         logger.exception("Meal photo estimate failed")
+        raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
+    return {"estimate": est, "provider": "anthropic"}
+
+
+@app.get("/api/meals/suggest")
+async def meals_suggest(
+    user: str = Query(default="default"),
+    q: str = Query(default=""),
+    limit: int = Query(default=6, ge=1, le=20),
+):
+    """Past meals matching the typed text, with the macros to reuse.
+
+    Free and instant (no model call): typing a meal you have logged before
+    refills its own numbers. The browser calls this as the user types and
+    only falls back to the model estimate when nothing matches.
+    """
+    from garmin_insights.insights import meals
+
+    bundle = await _require_user(user)
+    db = bundle.agent._repo.db_path
+    loop = asyncio.get_event_loop()
+    rows = await loop.run_in_executor(None, meals.suggest_meals, db, q, limit)
+    return {"query": q, "suggestions": rows}
+
+
+@app.post("/api/meals/estimate-text")
+async def meals_estimate_text(req: MealTextEstimateRequest):
+    """Macro estimate from a typed description — no photo needed.
+
+    Same structured output as the photo estimate (so the form fills the same
+    way) and nothing is saved: the user corrects it and saves. Text-only, so
+    it costs a fraction of the vision call.
+    """
+    from garmin_insights.insights import meals
+
+    bundle = await _require_user(req.user)
+    settings = bundle.agent._settings
+    text = " ".join((req.description or "").split())
+    if not text:
+        raise HTTPException(status_code=400, detail="Describe the meal first")
+
+    gemini_key = (getattr(settings, "gemini_api_key", "") or "").strip()
+    loop = asyncio.get_event_loop()
+    if gemini_key:
+        gemini_model = getattr(settings, "gemini_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
+        try:
+            est = await loop.run_in_executor(
+                None, meals.estimate_from_text_gemini, gemini_key, gemini_model, text)
+        except ValueError as ex:
+            raise HTTPException(status_code=400, detail=str(ex))
+        except Exception as ex:
+            logger.exception("Meal text estimate (Gemini) failed")
+            raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
+        return {"estimate": est, "provider": "gemini"}
+
+    client = getattr(bundle.agent, "_client", None)
+    if client is None:
+        if not getattr(settings, "anthropic_api_key", ""):
+            raise HTTPException(status_code=503, detail="Set GEMINI_API_KEY or ANTHROPIC_API_KEY")
+        import anthropic
+        client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    try:
+        est = await loop.run_in_executor(
+            None, meals.estimate_from_text, client, settings.claude_model, text)
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    except Exception as ex:
+        logger.exception("Meal text estimate failed")
         raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
     return {"estimate": est, "provider": "anthropic"}
 

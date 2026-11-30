@@ -2558,15 +2558,31 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-tags { margin: 8px 0; }
 .meal-small { width: 120px; }
 .meal-macros { margin-top: 4px; }
-.meal-staples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
-.meal-quick-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; color: var(--muted); cursor: pointer; margin-right: 4px; user-select: none; }
+/* Quick re-log: a label row, then ONE scrollable line of short chips. These
+   were full-sentence chips wrapped over eight lines of the card. */
+.meal-staples { margin-bottom: 10px; }
+.meal-staples-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+.meal-staples-strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
+.meal-staples-strip::-webkit-scrollbar { height: 5px; }
+.meal-staples-strip::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+.meal-staples-strip .meal-chip { flex: 0 0 auto; max-width: 210px; display: inline-flex; align-items: baseline; gap: 5px; scroll-snap-align: start; }
+.meal-staples-strip .meal-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meal-staples-strip .meal-chip small { margin-left: 0; }
+/* Suggestions from your own meal history, under the "What" field. */
+.meal-suggest { flex: 1 0 100%; display: grid; gap: 4px; margin: 2px 0 4px; }
+.meal-suggest-row { display: grid; gap: 1px; text-align: left; width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); color: var(--text); font: inherit; cursor: pointer; }
+.meal-suggest-row:hover { border-color: var(--accent); }
+.meal-suggest-desc { font-size: 0.84rem; }
+.meal-suggest-macros { font-size: 0.74rem; color: var(--muted); }
+.meal-quick-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.74rem; color: var(--muted); cursor: pointer; user-select: none; white-space: nowrap; }
 .meal-quick-toggle input { accent-color: var(--accent, var(--green)); margin: 0; }
-.meal-chip { border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 0.78rem; cursor: pointer; }
+.meal-chip { border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; line-height: 1.25; cursor: pointer; }
+.meal-chip:hover { border-color: var(--accent); }
 .meal-chip small { color: var(--muted); margin-left: 4px; }
 .meal-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
 .meal-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 0.85rem; }
 .meal-item .meal-when { color: var(--muted); font-variant-numeric: tabular-nums; }
-.meal-item .meal-name { flex: 1 1 160px; color: var(--text); }
+.meal-item .meal-name { flex: 1 1 160px; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meal-item button { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 0.8rem; }
 .resp-chip { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: var(--surface2); color: var(--muted); }
 .resp-chip.good { background: var(--good-soft); color: var(--green); }
@@ -2914,6 +2930,14 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .myday-lines { margin: 0 0 14px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 0.88rem; color: var(--muted); }
 .myday-lines li::before { content: "·"; margin-right: 8px; color: var(--accent); font-weight: 700; }
 .myday-summary { margin: 0 0 14px; font-size: 0.9rem; line-height: 1.6; color: var(--muted); text-wrap: pretty; }
+/* Compact scannable recap: one short bullet per fact, not a paragraph. */
+.myday-summary-bullets { margin: 0 0 14px; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 0.88rem; line-height: 1.45; color: var(--muted); }
+.myday-summary-bullets li { display: flex; gap: 8px; align-items: baseline; text-wrap: pretty; }
+.myday-summary-bullets li::before { content: "▸"; color: var(--accent); font-size: 0.7rem; line-height: 1.6; flex: none; }
+.myday-patterns { margin-bottom: 14px; }
+.myday-pattern-lines { margin: 0 0 6px; padding: 0; list-style: none; display: grid; gap: 7px; font-size: 0.84rem; line-height: 1.45; color: var(--text); }
+.myday-pattern-lines li { padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface2); text-wrap: pretty; }
+.myday-pattern-foot { margin: 0; font-size: 0.74rem; }
 .myday-progress { display: flex; align-items: center; gap: 12px; }
 .myday-progress .food-track { flex: 1; }
 .myday-progress .food-bar-foot { margin: 0; white-space: nowrap; }

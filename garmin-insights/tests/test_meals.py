@@ -229,6 +229,78 @@ def test_estimate_from_photo_forces_tool_and_cleans(tmp_path):
     assert "with honey" in call["messages"][0]["content"][1]["text"]
 
 
+def test_display_name_takes_the_first_clause():
+    d = meals.display_name
+    assert d("Cappuccino with whole milk") == "Cappuccino with whole milk"   # already short
+    assert d("One small street-style taco with meat, salsa, and a corn tortilla") == \
+        "One small street-style taco with meat"
+    assert d("Yogurt bowl with granola, chia seeds, raspberries, and blueberries") == \
+        "Yogurt bowl with granola"
+    # No usable clause break: truncate on a word boundary with an ellipsis.
+    long_one = d("Small flat white coffee in a take-away paper cup with lid removed")
+    assert long_one.endswith("\u2026") and len(long_one) <= 39
+
+
+def test_recent_staples_dedupes_helpings_logged_in_the_same_minute(tmp_path):
+    db = str(tmp_path / "m.db")
+    day = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    for _ in range(3):   # three tacos, one timestamp
+        meals.save_meal(db, {"eaten_at": f"{day}T19:31", "description": "Street taco", "carbs_g": 20})
+    meals.save_meal(db, {"eaten_at": f"{day}T20:00", "description": "Apple"})
+    rows = meals.recent_staples(db)
+    assert [r["description"] for r in rows] == ["Street taco", "Apple"]
+    assert rows[0]["n"] == 3 and rows[0]["short"] == "Street taco"
+
+
+def test_estimate_shortens_a_sentence_name_and_keeps_the_detail(tmp_path):
+    sentence = ("One small street-style taco with meat, salsa, and a corn tortilla, "
+                "served with a lime wedge")
+    client = _FakeClient({"description": sentence, "carbs_g": 20, "protein_g": 9,
+                          "fat_g": 7, "kcal": 180, "confidence": "medium"})
+    est = meals.estimate_from_text(client, "m", "a taco")
+    assert est["description"] == "One small street-style taco with meat"
+    assert est["detail"] == sentence
+
+
+def test_estimate_from_text_needs_no_image(tmp_path):
+    client = _FakeClient({"description": "Toast and eggs", "carbs_g": 30.44, "protein_g": 18,
+                          "fat_g": 12, "kcal": 340, "confidence": "medium", "tags": ["Protein"]})
+    est = meals.estimate_from_text(client, "m", "  2 slices wholemeal toast, 2 eggs  ")
+    assert est["carbs_g"] == 30.4 and est["tags"] == ["protein"]
+    call = client.calls[0]
+    assert call["tool_choice"] == {"type": "tool", "name": "record_meal_estimate"}
+    # Text-only content: no image block, and the user's words are in the prompt.
+    text = call["messages"][0]["content"]
+    assert isinstance(text, str) and "2 slices wholemeal toast, 2 eggs" in text
+
+
+def test_estimate_from_text_rejects_an_empty_description():
+    with pytest.raises(ValueError):
+        meals.estimate_from_text(_FakeClient({}), "m", "   ")
+
+
+def test_suggest_meals_matches_words_and_medians_the_macros(tmp_path):
+    db = str(tmp_path / "m.db")
+    for day, carbs in (("2026-11-01", 50), ("2026-11-05", 60), ("2026-11-09", 52)):
+        meals.save_meal(db, {"eaten_at": f"{day}T08:00", "description": "Porridge with banana",
+                             "carbs_g": carbs, "kcal": 400})
+    meals.save_meal(db, {"eaten_at": "2026-11-10T13:00", "description": "Chicken salad", "carbs_g": 12})
+    meals.save_meal(db, {"eaten_at": "2026-11-11T13:00", "description": "Banana bread"})
+
+    out = meals.suggest_meals(db, "porr ban")        # prefixes of separate words
+    assert [m["description"] for m in out] == ["Porridge with banana"]
+    assert out[0]["n"] == 3 and out[0]["carbs_g"] == 52 and out[0]["has_macros"] is True
+
+    # Filler words and order are ignored, and a non-matching word excludes a meal.
+    assert meals.suggest_meals(db, "banana with porridge")[0]["n"] == 3
+    assert meals.suggest_meals(db, "porridge kippers") == []
+    assert meals.suggest_meals(db, "") == []
+
+    # Meals with macros rank above one without.
+    banana = meals.suggest_meals(db, "banana")
+    assert [m["has_macros"] for m in banana] == [True, False]
+
+
 def test_estimate_rejects_bad_input():
     with pytest.raises(ValueError):
         meals.estimate_from_photo(_FakeClient({}), "m", "aGVsbG8=", "image/tiff")
@@ -257,6 +329,34 @@ def test_api_meal_crud_and_summary_merge(api_client):
     assert r.json()["meal"]["eaten_at"].endswith("20:00")
     assert api_client.delete(f"/api/meals/{mid}?user=default").json()["deleted"] is True
     assert api_client.delete(f"/api/meals/{mid}?user=default").status_code == 404
+
+
+def test_api_suggest_and_text_estimate(api_client, monkeypatch):
+    from garmin_insights.web import app as app_module
+
+    day = (datetime.now() - timedelta(days=3)).strftime("%Y-%m-%d")
+    api_client.post("/api/meals", json={"user": "default", "eaten_at": f"{day}T08:00",
+                                        "description": "Skyr and granola", "carbs_g": 44, "kcal": 410})
+    r = api_client.get("/api/meals/suggest?user=default&q=skyr")
+    assert r.status_code == 200, r.text
+    rows = r.json()["suggestions"]
+    assert rows[0]["description"] == "Skyr and granola" and rows[0]["carbs_g"] == 44
+    assert api_client.get("/api/meals/suggest?user=default&q=").json()["suggestions"] == []
+
+    bundle = app_module._users.get("default")
+    bundle.agent._client = _FakeClient({"description": "Toast and eggs", "carbs_g": 30,
+                                        "protein_g": 18, "fat_g": 12, "kcal": 340,
+                                        "confidence": "medium"})
+    bundle.agent._settings.claude_model = "test-model"
+    bundle.agent._settings.gemini_api_key = ""
+    r = api_client.post("/api/meals/estimate-text",
+                        json={"user": "default", "description": "2 slices toast, 2 eggs"})
+    assert r.status_code == 200, r.text
+    assert r.json()["estimate"]["kcal"] == 340
+    assert "2 slices toast, 2 eggs" in bundle.agent._client.calls[0]["messages"][0]["content"]
+    # A blank description never reaches the model.
+    assert api_client.post("/api/meals/estimate-text",
+                           json={"user": "default", "description": "  "}).status_code == 400
 
 
 def test_api_meal_validation(api_client):

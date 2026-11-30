@@ -271,6 +271,9 @@ def meal_plants(meal: dict[str, Any]) -> list[dict[str, str]]:
         except ValueError:
             est = None
     if isinstance(est, dict):
+        # The estimate's own long description, now that the meal's own is a
+        # short name, plus every item it listed.
+        parts.append(str(est.get("detail") or ""))
         parts += [str(i.get("name") or "") for i in est.get("items") or [] if isinstance(i, dict)]
     return extract_plants(" ; ".join(parts))
 

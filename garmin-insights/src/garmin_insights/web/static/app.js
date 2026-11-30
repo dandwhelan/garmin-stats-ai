@@ -2977,6 +2977,12 @@ let _mealEditId = null;
 let _mealSource = 'manual';
 let _mealEstimate = null;
 
+// Fallback shortener for text the server did not label (a meal list row).
+function _mealShort(text, n = 64) {
+  const t = String(text || '');
+  return t.length > n ? t.slice(0, n - 1) + '\u2026' : t;
+}
+
 function _localNowInput() {
   const d = new Date();
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -3002,6 +3008,7 @@ function _resetMealForm() {
     const el = document.getElementById(id); if (el) el.value = '';
   }
   document.getElementById('meal-cancel').hidden = true;
+  _hideMealSuggest();
   const drawer = document.getElementById('meal-details-drawer');
   if (drawer) drawer.open = false;
 }
@@ -3019,13 +3026,21 @@ async function loadMealLog() {
     const staples = document.getElementById('meal-staples');
     const stapleRows = data.staples || [];
     const quickSaveOn = localStorage.getItem('meal-quick-save') === '1';
+    // One scrollable line of short chips: these used to be whole sentences
+    // wrapped over half the card.
     staples.innerHTML = stapleRows.length
-      ? `<small class="journal-hint" style="margin:auto 4px auto 0">Quick re-log:</small>` +
-        `<label class="meal-quick-toggle" title="When ticked, tapping a meal chip logs it right now in one tap">` +
-          `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
-        `</label>` +
+      ? `<div class="meal-staples-head">` +
+          `<small class="journal-hint">Quick re-log</small>` +
+          `<label class="meal-quick-toggle" title="When ticked, tapping a meal chip logs it right now in one tap">` +
+            `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
+          `</label>` +
+        `</div>` +
+        `<div class="meal-staples-strip">` +
         stapleRows.map((s, i) =>
-          `<button type="button" class="meal-chip" data-i="${i}">${escapeHtml(s.description)}<small>${s.n}×</small></button>`).join('')
+          `<button type="button" class="meal-chip" data-i="${i}" title="${escapeHtml(s.description)}">` +
+            `<span>${escapeHtml(s.short || s.description)}</span>` +
+            `${s.n > 1 ? `<small>${s.n}×</small>` : ''}</button>`).join('') +
+        `</div>`
       : '';
     const quickToggle = document.getElementById('meal-quick-save');
     if (quickToggle) {
@@ -3052,7 +3067,8 @@ async function loadMealLog() {
     list.innerHTML = (data.meals || []).length
       ? data.meals.map(m => `<div class="meal-item" data-id="${m.id}">` +
           `<span class="meal-when">${escapeHtml(m.eaten_at.slice(11, 16))}</span>` +
-          `<span class="meal-name">${escapeHtml(m.description)}${m.carbs_g != null ? ` · ${m.carbs_g} g carbs` : ''}</span>` +
+          `<span class="meal-name" title="${escapeHtml(m.description)}">${escapeHtml(_mealShort(m.description, 46))}` +
+          `${m.carbs_g != null ? ` · ${m.carbs_g} g carbs` : ''}</span>` +
           `${data.glucose_available ? _respChip(m.response, mealUnit) : ''}` +
           `<button type="button" data-act="edit">Edit</button><button type="button" data-act="del">Delete</button></div>`).join('')
       : `<small class="journal-hint">No meals logged on ${escapeHtml(day)}.</small>`;
@@ -3109,6 +3125,86 @@ async function saveMeal() {
     if (_foodInit) loadFood();
   } catch (e) {
     _mealStatus(`Save failed: ${e.message}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Typing a meal: your own history first, then a text estimate.
+// ---------------------------------------------------------------------------
+let _mealSuggestTimer = null;
+let _mealSuggestRows = [];
+
+function _mealMacroSummary(m) {
+  const bits = [];
+  if (m.kcal != null) bits.push(`${Math.round(m.kcal)} kcal`);
+  if (m.carbs_g != null) bits.push(`${m.carbs_g} g carbs`);
+  if (m.protein_g != null) bits.push(`${m.protein_g} g protein`);
+  return bits.join(' · ');
+}
+
+function _hideMealSuggest() {
+  const box = document.getElementById('meal-suggest');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+  _mealSuggestRows = [];
+}
+
+async function fetchMealSuggestions() {
+  const box = document.getElementById('meal-suggest');
+  const q = document.getElementById('meal-desc')?.value.trim() || '';
+  if (!box) return;
+  if (q.length < 2) { _hideMealSuggest(); return; }
+  try {
+    const res = await fetch(withUser(`/api/meals/suggest?q=${encodeURIComponent(q)}`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    // A later keystroke may have already moved on.
+    if ((document.getElementById('meal-desc')?.value.trim() || '') !== q) return;
+    _mealSuggestRows = data.suggestions || [];
+    if (!_mealSuggestRows.length) { _hideMealSuggest(); return; }
+    box.innerHTML = `<small class="journal-hint">Logged before — tap to reuse its macros:</small>` +
+      _mealSuggestRows.map((m, i) => `<button type="button" class="meal-suggest-row" data-i="${i}">
+        <span class="meal-suggest-desc">${escapeHtml(m.short || _mealShort(m.description))}</span>
+        <span class="meal-suggest-macros">${escapeHtml(_mealMacroSummary(m) || 'no macros saved')}${m.n > 1 ? ` · ${m.n}×` : ''}</span>
+      </button>`).join('');
+    box.hidden = false;
+    box.querySelectorAll('.meal-suggest-row').forEach(btn => btn.addEventListener('click', () => {
+      const m = _mealSuggestRows[+btn.dataset.i];
+      if (!m) return;
+      _fillMealForm(m, 'repeat');
+      _hideMealSuggest();
+      const drawer = document.getElementById('meal-details-drawer');
+      if (drawer && m.has_macros) drawer.open = true;
+      _mealStatus(m.has_macros
+        ? 'Filled from the last time you logged this — check and save.'
+        : 'No macros saved for that one — press Get stats or fill them in.');
+    }));
+  } catch (e) {
+    _hideMealSuggest();
+  }
+}
+
+async function estimateMealFromText() {
+  const desc = document.getElementById('meal-desc')?.value.trim() || '';
+  if (!desc) { _mealStatus('Type what you ate first.'); return; }
+  _hideMealSuggest();
+  _mealStatus('Working out the macros from your description…');
+  try {
+    const res = await fetch('/api/meals/estimate-text', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: activeUser, description: desc }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+    const est = out.estimate;
+    _mealEstimate = est;
+    // Keep the user's own words as the description; take only the numbers.
+    _fillMealForm({ ...est, description: desc }, 'text');
+    const drawer = document.getElementById('meal-details-drawer');
+    if (drawer) drawer.open = true;
+    const items = (est.items || []).map(i => i.grams ? `${i.name} ${Math.round(i.grams)} g` : i.name).join(', ');
+    _mealStatus(`Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} Check, then save.`);
+  } catch (e) {
+    _mealStatus(`Estimate failed: ${e.message}`);
   }
 }
 
@@ -3206,6 +3302,19 @@ async function scanBarcodePhoto(file) {
   const photo = document.getElementById('meal-photo');
   document.getElementById('meal-photo-btn').addEventListener('click', () => photo.click());
   photo.addEventListener('change', () => { if (photo.files?.length) estimateMealPhotos(photo.files); photo.value = ''; });
+  document.getElementById('meal-text-btn')?.addEventListener('click', estimateMealFromText);
+  const desc = document.getElementById('meal-desc');
+  desc?.addEventListener('input', () => {
+    clearTimeout(_mealSuggestTimer);
+    _mealSuggestTimer = setTimeout(fetchMealSuggestions, 250);
+  });
+  desc?.addEventListener('keydown', e => {
+    if (e.key === 'Escape') _hideMealSuggest();
+    if (e.key === 'Enter') { e.preventDefault(); _hideMealSuggest(); estimateMealFromText(); }
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#meal-suggest') && e.target !== desc) _hideMealSuggest();
+  });
   document.getElementById('meal-barcode-btn').addEventListener('click', lookupMealBarcode);
   if ('BarcodeDetector' in window) {
     const scan = document.getElementById('meal-barcode-scan');
@@ -8166,6 +8275,7 @@ function _mydayCause(c) {
 // The day summary arrives as fixed sentences ({id, p, text}); English uses
 // `text`, Chinese is rebuilt from the same parameters.
 const _MYDAY_SUMMARY_ZH = {
+  glucose_artefact: p => `已排除你标记为传感器受压的 ${_mydayL(p.dur)} 数据。`,
   sleep: p => `你睡了 ${_mydayL(p.dur)}${p.score ? `（睡眠评分 ${p.score}）` : ''}。`,
   sleep_short: p => `睡眠偏短：只睡了 ${_mydayL(p.dur)}${p.score ? `（睡眠评分 ${p.score}）` : ''}。`,
   sleep_wakes: p => `你在 ${p.times.join('、')} 左右醒了一段时间。`,
@@ -8208,14 +8318,15 @@ function renderMyDay() {
     recapEl.innerHTML = `
       <p class="myday-headline">${_esc(r.headline || '')}</p>
       ${r.summary && r.summary.length
-        ? `<p class="myday-summary">${r.summary.map(x => _esc(_mydaySentence(x)))
-            .join((document.documentElement.lang || '').startsWith('zh') ? '' : ' ')}</p>`
+        ? `<ul class="myday-summary-bullets">${r.summary
+            .map(x => `<li>${_esc(_mydaySentence(x))}</li>`).join('')}</ul>`
         : `<ul class="myday-lines">${(r.lines || []).map(l => `<li>${_esc(l)}</li>`).join('')}</ul>`}
       ${q ? `<div class="myday-progress">
         <div class="food-track"><div class="food-fill ${st}" style="width:${pct}%"></div></div>
         <span class="food-bar-foot ${st}">${a >= q ? '✓ All answered' : `${a} of ${q} answered`}</span></div>`
         : '<p class="journal-hint myday-none">Nothing unexplained — no questions for this day.</p>'}`;
   }
+  renderMyDayPatterns(d.patterns);
   const moments = d.moments || [];
   const orphans = d.orphan_answers || [];
   const tl = document.getElementById('myday-timeline');
@@ -8228,6 +8339,22 @@ function renderMyDay() {
       <span class="myday-node" aria-hidden="true">📝</span>
       <div class="myday-body"><p class="myday-title">${_esc(o.label || 'Your note')}</p>
       <p class="myday-detail">${_esc([o.choice, o.note].filter(Boolean).join(' — '))}</p></div></div>`).join('');
+}
+
+// What answering is actually for: the causes behind each kind of moment,
+// grouped across every answer so far.
+function renderMyDayPatterns(p) {
+  const el = document.getElementById('myday-patterns');
+  if (!el) return;
+  if (!p || !p.answers) {
+    el.innerHTML = '<p class="journal-hint">Answer a few moments and your repeat causes show up here.</p>';
+    return;
+  }
+  const lines = p.lines || [];
+  el.innerHTML = (lines.length
+      ? `<ul class="myday-pattern-lines">${lines.map(l => `<li>${_esc(l)}</li>`).join('')}</ul>`
+      : '<p class="journal-hint">Not enough answers yet to call anything a pattern.</p>')
+    + `<p class="journal-hint myday-pattern-foot">${p.answers} answer${p.answers === 1 ? '' : 's'} in the last ${p.days} days · the AI reads these too.</p>`;
 }
 
 function _mydayMoment(m, i) {

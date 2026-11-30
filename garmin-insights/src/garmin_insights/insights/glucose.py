@@ -32,7 +32,7 @@ import io
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -469,7 +469,7 @@ def flag_quality(df: pd.DataFrame) -> pd.DataFrame:
     """
     df = df.sort_values("time").reset_index(drop=True).copy()
     if df.empty:
-        for c in ("local", "session", "early_sensor", "compression_low"):
+        for c in ("local", "session", "early_sensor", "compression_low", "user_artefact"):
             df[c] = pd.Series(dtype="object")
         return df
     df["local"] = _to_local_naive(pd.DatetimeIndex(df["time"]))
@@ -503,6 +503,25 @@ def flag_quality(df: pd.DataFrame) -> pd.DataFrame:
     df["early_sensor"] = (df["time"] - starts) < pd.Timedelta(hours=EARLY_SENSOR_HOURS)
 
     df["compression_low"] = _compression_lows(df)
+    df["user_artefact"] = False
+    return df
+
+
+def apply_user_artefacts(df: pd.DataFrame, windows: Sequence[tuple[Any, Any]]) -> pd.DataFrame:
+    """Mark readings inside user-flagged local windows as ``user_artefact``.
+
+    These are lows the user said in "How was my day?" were them lying on the
+    sensor: real pressure drops the compression detector missed. They are
+    excluded from every glucose number the same way compression lows are.
+    """
+    if df.empty or not windows:
+        return df
+    local = pd.to_datetime(df["local"])
+    flag = df["user_artefact"].astype(bool).to_numpy().copy()
+    for a, b in windows:
+        flag |= ((local >= pd.Timestamp(a)) & (local <= pd.Timestamp(b))).to_numpy()
+    df = df.copy()
+    df["user_artefact"] = flag
     return df
 
 
@@ -601,7 +620,8 @@ def day_metrics(day_df: pd.DataFrame, interval_min: float | None = None) -> dict
     """
     day_df = day_df.sort_values("time")
     n_total = len(day_df)
-    is_clean = (~day_df["early_sensor"] & ~day_df["compression_low"]).to_numpy(dtype=bool)
+    is_clean = (~day_df["early_sensor"] & ~day_df["compression_low"]
+                & ~day_df.get("user_artefact", False)).to_numpy(dtype=bool)
     clean = day_df[is_clean]
     if interval_min is None:
         covered_min = float(_reading_minutes(day_df)[is_clean].sum())
@@ -612,6 +632,7 @@ def day_metrics(day_df: pd.DataFrame, interval_min: float | None = None) -> dict
         "glucose_coverage_pct": _round(coverage, 0),
         "glucose_readings": n_total,
         "glucose_compression_lows": int(day_df["compression_low"].sum()),
+        "glucose_user_artefacts": int(day_df.get("user_artefact", pd.Series(dtype=bool)).sum()),
         "glucose_early_sensor": bool(day_df["early_sensor"].any()),
     }
     if coverage < MIN_DAY_COVERAGE_PCT or clean.empty:
@@ -648,7 +669,8 @@ def _utc_window(start: str, end: str, pad_days: int = 0) -> tuple[datetime, date
     return s, e
 
 
-def load_flagged(db_path: str, start: str, end: str) -> pd.DataFrame:
+def load_flagged(db_path: str, start: str, end: str,
+                 user_artefacts: Sequence[tuple[Any, Any]] | None = None) -> pd.DataFrame:
     """Flagged readings covering local days [start, end].
 
     Loads 15 extra days before ``start`` so a sensor that began before the
@@ -660,6 +682,11 @@ def load_flagged(db_path: str, start: str, end: str) -> pd.DataFrame:
     if df.empty:
         return flag_quality(df)
     df = flag_quality(df)
+    if user_artefacts is None:
+        from garmin_insights.insights.day_tags import artefact_windows
+        lead = (datetime.strptime(start, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+        user_artefacts = artefact_windows(db_path, lead, end)
+    df = apply_user_artefacts(df, user_artefacts)
     day = df["local"].dt.strftime("%Y-%m-%d")
     return df[(day >= start) & (day <= end)].reset_index(drop=True)
 
@@ -692,13 +719,15 @@ def intraday_series(df: pd.DataFrame, max_points: int = 3000) -> list[dict[str, 
         bucket = "15min"
     d = df.copy()
     d["flag"] = np.where(d["compression_low"], "compression",
-                         np.where(d["early_sensor"], "early", ""))
+                         np.where(d.get("user_artefact", False), "artefact",
+                                  np.where(d["early_sensor"], "early", "")))
     if bucket:
         d["_b"] = d["local"].dt.floor(bucket)
         d = d.groupby("_b").agg(
             mmol=("mmol", "mean"),
             flag=("flag", lambda s: "compression" if (s == "compression").any()
-                  else ("early" if (s == "early").any() else "")),
+                  else ("artefact" if (s == "artefact").any()
+                        else ("early" if (s == "early").any() else ""))),
         ).reset_index().rename(columns={"_b": "local"})
     return [
         {"t": t.strftime("%Y-%m-%dT%H:%M"), "v": round(float(v), 2), **({"f": f} if f else {})}
@@ -716,7 +745,7 @@ def summary(db_path: str, start: str, end: str, include_series: bool = True) -> 
         day: day_metrics(g)
         for day, g in df.assign(_day=df["local"].dt.strftime("%Y-%m-%d")).groupby("_day")
     }
-    clean = df[~df["early_sensor"] & ~df["compression_low"]]
+    clean = df[~df["early_sensor"] & ~df["compression_low"] & ~df["user_artefact"].astype(bool)]
     out: dict[str, Any] = {
         "available": True,
         "start": start,
@@ -729,6 +758,7 @@ def summary(db_path: str, start: str, end: str, include_series: bool = True) -> 
         "excluded": {
             "early_sensor": int(df["early_sensor"].sum()),
             "compression_low": int(df["compression_low"].sum()),
+            "user_artefact": int(df["user_artefact"].astype(bool).sum()),
         },
         "days": days,
         "first_reading": df["local"].iloc[0].strftime("%Y-%m-%dT%H:%M"),

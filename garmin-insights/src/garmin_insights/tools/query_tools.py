@@ -612,6 +612,43 @@ class QueryToolHandler:
         result = glucose.convert_meals_payload(result, self._glucose_units)
         return json.dumps(_round_floats(result), default=str)
 
+    def get_day_answers(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> str:
+        """The user's own answers to "How was my day?" moments, plus the tag rollup."""
+        from garmin_insights.insights import day_review, day_tags
+
+        if not end_date:
+            end_date = datetime.now().strftime("%Y-%m-%d")
+        if not start_date:
+            start_date = (datetime.strptime(end_date, "%Y-%m-%d") - timedelta(days=30)).strftime("%Y-%m-%d")
+        try:
+            rows = day_review.get_answers(self._repo.db_path, start_date, end_date)
+            for r in rows:
+                tag = day_tags.tag_for(r.get("choice") or "", r.get("note") or "")
+                r["tag"] = tag
+            pat = day_tags.patterns(self._repo.db_path)
+        except Exception as e:
+            logger.error("day answers query failed: %s", e)
+            return json.dumps({"error": f"day answers query failed: {e}"})
+        return json.dumps(_round_floats({
+            "start": start_date,
+            "end": end_date,
+            "answers": _clean_records(rows),
+            "patterns": {
+                "window_days": pat.get("days"),
+                "findings": pat.get("lines"),
+                "by_kind": {k: {"n": v["n"], "tags": [
+                    {"tag": t["tag"], "n": t["n"], "share_pct": t["share_pct"],
+                     "avg_value": t["avg_value"], "peak_hour": t["peak_hour"]}
+                    for t in v["tags"]]} for k, v in (pat.get("kinds") or {}).items()},
+            },
+            "note": ("First-hand ground truth: the user said these were the causes. "
+                     "Prefer them over inferred explanations."),
+        }), default=str)
+
     def get_checkins(
         self,
         start_date: str | None = None,
@@ -2293,6 +2330,25 @@ def get_all_tools_anthropic(handler: QueryToolHandler) -> list[dict]:
                     "end_date": {**_DATE_PROP, "description": "End date YYYY-MM-DD. Defaults to today."},
                 },
                 "required": [],
+            },
+        },
+        {
+            "name": "get_day_answers",
+            "description": (
+                "The user's own answers to 'How was my day?' moments (stress peaks, "
+                "heart-rate spikes, glucose swings, night wakes, unrecorded movement) "
+                "with each answer reduced to a canonical tag, plus a 90-day rollup of "
+                "which causes dominate each kind of moment, their average magnitude and "
+                "the hour they cluster in. These are FIRST-HAND causes the user "
+                "confirmed - use them instead of guessing why a metric moved, and cite "
+                "the pattern when a cause repeats."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "start_date": {"type": "string", "description": "YYYY-MM-DD (default 30 days ago)."},
+                    "end_date": {"type": "string", "description": "YYYY-MM-DD (default today)."},
+                },
             },
         },
         {
