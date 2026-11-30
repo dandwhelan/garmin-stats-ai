@@ -8166,6 +8166,7 @@ function _mydayCause(c) {
 // The day summary arrives as fixed sentences ({id, p, text}); English uses
 // `text`, Chinese is rebuilt from the same parameters.
 const _MYDAY_SUMMARY_ZH = {
+  glucose_artefact: p => `已排除你标记为传感器受压的 ${_mydayL(p.dur)} 数据。`,
   sleep: p => `你睡了 ${_mydayL(p.dur)}${p.score ? `（睡眠评分 ${p.score}）` : ''}。`,
   sleep_short: p => `睡眠偏短：只睡了 ${_mydayL(p.dur)}${p.score ? `（睡眠评分 ${p.score}）` : ''}。`,
   sleep_wakes: p => `你在 ${p.times.join('、')} 左右醒了一段时间。`,
@@ -8208,14 +8209,15 @@ function renderMyDay() {
     recapEl.innerHTML = `
       <p class="myday-headline">${_esc(r.headline || '')}</p>
       ${r.summary && r.summary.length
-        ? `<p class="myday-summary">${r.summary.map(x => _esc(_mydaySentence(x)))
-            .join((document.documentElement.lang || '').startsWith('zh') ? '' : ' ')}</p>`
+        ? `<ul class="myday-summary-bullets">${r.summary
+            .map(x => `<li>${_esc(_mydaySentence(x))}</li>`).join('')}</ul>`
         : `<ul class="myday-lines">${(r.lines || []).map(l => `<li>${_esc(l)}</li>`).join('')}</ul>`}
       ${q ? `<div class="myday-progress">
         <div class="food-track"><div class="food-fill ${st}" style="width:${pct}%"></div></div>
         <span class="food-bar-foot ${st}">${a >= q ? '✓ All answered' : `${a} of ${q} answered`}</span></div>`
         : '<p class="journal-hint myday-none">Nothing unexplained — no questions for this day.</p>'}`;
   }
+  renderMyDayPatterns(d.patterns);
   const moments = d.moments || [];
   const orphans = d.orphan_answers || [];
   const tl = document.getElementById('myday-timeline');
@@ -8228,6 +8230,22 @@ function renderMyDay() {
       <span class="myday-node" aria-hidden="true">📝</span>
       <div class="myday-body"><p class="myday-title">${_esc(o.label || 'Your note')}</p>
       <p class="myday-detail">${_esc([o.choice, o.note].filter(Boolean).join(' — '))}</p></div></div>`).join('');
+}
+
+// What answering is actually for: the causes behind each kind of moment,
+// grouped across every answer so far.
+function renderMyDayPatterns(p) {
+  const el = document.getElementById('myday-patterns');
+  if (!el) return;
+  if (!p || !p.answers) {
+    el.innerHTML = '<p class="journal-hint">Answer a few moments and your repeat causes show up here.</p>';
+    return;
+  }
+  const lines = p.lines || [];
+  el.innerHTML = (lines.length
+      ? `<ul class="myday-pattern-lines">${lines.map(l => `<li>${_esc(l)}</li>`).join('')}</ul>`
+      : '<p class="journal-hint">Not enough answers yet to call anything a pattern.</p>')
+    + `<p class="journal-hint myday-pattern-foot">${p.answers} answer${p.answers === 1 ? '' : 's'} in the last ${p.days} days · the AI reads these too.</p>`;
 }
 
 function _mydayMoment(m, i) {

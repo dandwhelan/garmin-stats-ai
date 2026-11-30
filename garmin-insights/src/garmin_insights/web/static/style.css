@@ -2914,6 +2914,14 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .myday-lines { margin: 0 0 14px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 0.88rem; color: var(--muted); }
 .myday-lines li::before { content: "·"; margin-right: 8px; color: var(--accent); font-weight: 700; }
 .myday-summary { margin: 0 0 14px; font-size: 0.9rem; line-height: 1.6; color: var(--muted); text-wrap: pretty; }
+/* Compact scannable recap: one short bullet per fact, not a paragraph. */
+.myday-summary-bullets { margin: 0 0 14px; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 0.88rem; line-height: 1.45; color: var(--muted); }
+.myday-summary-bullets li { display: flex; gap: 8px; align-items: baseline; text-wrap: pretty; }
+.myday-summary-bullets li::before { content: "▸"; color: var(--accent); font-size: 0.7rem; line-height: 1.6; flex: none; }
+.myday-patterns { margin-bottom: 14px; }
+.myday-pattern-lines { margin: 0 0 6px; padding: 0; list-style: none; display: grid; gap: 7px; font-size: 0.84rem; line-height: 1.45; color: var(--text); }
+.myday-pattern-lines li { padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface2); text-wrap: pretty; }
+.myday-pattern-foot { margin: 0; font-size: 0.74rem; }
 .myday-progress { display: flex; align-items: center; gap: 12px; }
 .myday-progress .food-track { flex: 1; }
 .myday-progress .food-bar-foot { margin: 0; white-space: nowrap; }

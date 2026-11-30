@@ -136,7 +136,8 @@ def test_answers_attach_survive_shifts_and_reach_the_summary(tmp_path):
     dr.save_answer(db, DAY, "glucose_low-0300", kind="glucose_low", moment_time="03:00", choice="Felt fine")
     r = dr.review_day(db, DAY)
     stress = _kinds(r["moments"], "stress")[0]
-    assert stress["answer"] == {"choice": "Work", "note": "Board meeting", "key": "stress-0906"}
+    assert stress["answer"] == {"choice": "Work", "note": "Board meeting", "key": "stress-0906",
+                                "tag": "work", "tag_label": "Work"}
     assert [o["moment_key"] for o in r["orphan_answers"]] == ["glucose_low-0300"]
     assert r["recap"]["answered"] == 1 and r["recap"]["questions"] == 1
     assert "(you said: Work)" in " ".join(r["recap"]["lines"])
@@ -292,11 +293,11 @@ def test_day_summary_sentences(tmp_path):
     assert ids[:2] == ["sleep", "night_restless"]
     assert {"bb", "stress_peaks", "acts_none", "q_left"} <= set(ids)
     text = " ".join(x["text"] for x in r["recap"]["summary"])
-    assert "You slept 7 h 47 min (sleep score 80)." in text
-    assert "Body Battery peaked at 80 and finished at 40." in text
-    assert "Stress ran high once; the biggest was 85 around 10:00." in text
+    assert "Slept 7 h 47 min (sleep score 80)." in text
+    assert "Body Battery 80 → 40." in text
+    assert "Stress ran high once — biggest 85 at 10:00." in text
     # An answer folds into the sentence it belongs to.
     stress = _kinds(r["moments"], "stress")[0]
     dr.save_answer(db, DAY, stress["key"], kind="stress", moment_time=stress["time"], choice="Work")
     text = " ".join(x["text"] for x in dr.review_day(db, DAY)["recap"]["summary"])
-    assert "You put it down to: Work." in text
+    assert "You said: Work." in text

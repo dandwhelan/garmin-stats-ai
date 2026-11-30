@@ -135,18 +135,19 @@ def test_cache_builder_merges_checkin_metrics(tmp_path):
 
 
 # ----------------------------------------------------------------------
-# Tool schemas, count == 41, cache_control, MCP filtering
+# Tool schemas, count == 42, cache_control, MCP filtering
 # ----------------------------------------------------------------------
-def test_tool_registry_has_41_tools_and_single_trailing_cache_control():
+def test_tool_registry_has_42_tools_and_single_trailing_cache_control():
     tools = get_all_tools_anthropic(None)
-    assert len(tools) == 41
+    assert len(tools) == 42
 
     names = [t["name"] for t in tools]
     assert len(names) == len(set(names))
     marked = [i for i, t in enumerate(tools) if "cache_control" in t]
-    assert marked == [40]
+    assert marked == [41]
 
-    for new_tool in ("get_checkins", "get_peak_time_of_day", "get_meal_suggestions", "log_meal"):
+    for new_tool in ("get_checkins", "get_peak_time_of_day", "get_meal_suggestions",
+                     "get_day_answers", "log_meal"):
         assert new_tool in names
         assert callable(getattr(QueryToolHandler, new_tool, None))
 

@@ -46,12 +46,12 @@ def _make_settings(sample_settings, **overrides) -> Settings:
     )
 
 
-def test_clean_and_convert_all_41_tools_to_gemini(sample_settings):
+def test_clean_and_convert_all_42_tools_to_gemini(sample_settings):
     ag = HealthAgent(_make_settings(sample_settings))
     raw_tools = get_all_tools_anthropic(ag._tool_handler)
     converted = _anthropic_tools_to_gemini(raw_tools)
     decls = converted[0]["functionDeclarations"]
-    assert len(decls) == len(raw_tools) == 41
+    assert len(decls) == len(raw_tools) == 42
 
     # Verify unsupported schema keys were stripped recursively.
     dumped = json.dumps(decls)

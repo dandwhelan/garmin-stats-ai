@@ -34,7 +34,7 @@ from typing import Any
 
 import pandas as pd
 
-from garmin_insights.insights import glucose, meals
+from garmin_insights.insights import day_tags, glucose, meals
 from garmin_insights.insights.overnight import _to_local_naive
 
 SCHEMA_SQL = """
@@ -231,7 +231,9 @@ def _glucose_frame(db_path: str, start: str, end: str) -> pd.DataFrame:
     df = glucose.load_readings(db_path, s, e)
     if df.empty:
         return df
-    return glucose.flag_quality(df)
+    df = glucose.flag_quality(df)
+    return glucose.apply_user_artefacts(
+        df, day_tags.artefact_windows(db_path, s.strftime("%Y-%m-%d"), e.strftime("%Y-%m-%d")))
 
 
 def _sleep_nights(db_path: str, start: str, end: str) -> pd.DataFrame:
@@ -314,6 +316,9 @@ def load_range(db_path: str, start: str, end: str) -> dict[str, Any]:
         "sleep": _sleep_nights(db_path, start, end),
         "awake": _awake_segments(db_path, start, end),
         "lifestyle": _lifestyle(db_path, start, end),
+        # Chip order learned from the user's own past answers (their most-used
+        # cause first, recurring notes promoted to chips of their own).
+        "choices": day_tags.learned_choices(db_path, CHOICES),
     }
 
 
@@ -480,6 +485,8 @@ def _glucose_curve(day: str, data: dict[str, Any]) -> tuple[pd.Series, pd.Series
     if g is None or g.empty:
         return pd.Series(dtype=float), pd.Series(dtype=bool)
     g = g[~g["compression_low"].astype(bool)]
+    if "user_artefact" in g:
+        g = g[~g["user_artefact"].astype(bool)]
     t0 = pd.Timestamp(day)
     g = g[(g["local"] >= t0 - pd.Timedelta(hours=1)) & (g["local"] < t0 + pd.Timedelta(days=1))]
     if g.empty:
@@ -743,7 +750,7 @@ def detect(day: str, data: dict[str, Any], summary: dict[str, Any] | None = None
         m["key"] = f"{m['kind']}-{m['time'].replace(':', '')}"
         if m["kind"] in QUESTIONS and not m.get("explained_by"):
             m["question"] = QUESTIONS[m["kind"]]
-            m["choices"] = CHOICES[m["kind"]]
+            m["choices"] = (data.get("choices") or CHOICES).get(m["kind"], CHOICES[m["kind"]])
         out.append(m)
     return out
 
@@ -856,6 +863,20 @@ def _said(m: dict[str, Any]) -> str:
     return " — ".join(x for x in (a.get("choice"), a.get("note")) if x)
 
 
+def _artefact_minutes(day: str, data: dict[str, Any]) -> int:
+    """Minutes of ``day`` excluded because the user said the sensor was lain on.
+
+    Counted as distinct 5-minute buckets, so 1-minute Nightscout data and
+    15-minute CSV history give the same answer for the same stretch of time.
+    """
+    g = data.get("glucose")
+    if g is None or getattr(g, "empty", True) or "user_artefact" not in g:
+        return 0
+    same_day = g["local"].dt.strftime("%Y-%m-%d") == day
+    flagged = g.loc[same_day & g["user_artefact"].astype(bool), "local"]
+    return int(flagged.dt.floor("5min").nunique() * 5)
+
+
 def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
                 summary: dict[str, Any] | None) -> list[dict[str, Any]]:
     """A short written summary built from fixed sentences — no AI. Each entry
@@ -877,30 +898,30 @@ def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
         sc = int(score) if score else None
         tail = f" (sleep score {sc})" if sc else ""
         if secs < 6 * 3600:
-            say("sleep_short", f"A short night: {dur} asleep{tail}.", dur=dur, score=sc)
+            say("sleep_short", f"Short night: {dur} asleep{tail}.", dur=dur, score=sc)
         else:
-            say("sleep", f"You slept {dur}{tail}.", dur=dur, score=sc)
+            say("sleep", f"Slept {dur}{tail}.", dur=dur, score=sc)
     wakes = sorted((m for m in moments if m["kind"] == "wake"), key=lambda m: m["time"])
     if wakes:
         times = [m["time"] for m in wakes]
-        say("sleep_wakes", f"You were awake for a while around {_and(times)}.", times=times)
+        say("sleep_wakes", f"Awake in the night around {_and(times)}.", times=times)
 
     # Night / recovery
     rough = next((m for m in moments if m["kind"] in ("night", "recovery")), None)
     if rough:
         ev = rough.get("evidence", [])
         if rough["kind"] == "night":
-            say("night_restless", f"It was a restless night: {', '.join(ev)}.", evidence=ev)
+            say("night_restless", f"Restless night — {', '.join(ev)}.", evidence=ev)
         else:
-            say("recovery_strain", f"Your body showed signs of strain this morning: {', '.join(ev)}.", evidence=ev)
+            say("recovery_strain", f"Strain this morning — {', '.join(ev)}.", evidence=ev)
         if rough.get("causes"):
-            say("night_causes", f"Likely reason: {_and(rough['causes'])}.", causes=rough["causes"])
+            say("night_causes", f"Likely: {_and(rough['causes'])}.", causes=rough["causes"])
         what = _said(rough)
         if what:
-            say("you_said", f"You put it down to: {what}.", what=what)
+            say("you_said", f"You said: {what}.", what=what)
     elif row is not None and pd.notna(row["rhr"]) and pd.notna(row["hrv"]) and pd.notna(row["usual_rhr"]):
         rhr, hrv = int(row["rhr"]), int(row["hrv"])
-        say("recovery_ok", f"Recovery looked normal (resting HR {rhr}, HRV {hrv}).", rhr=rhr, hrv=hrv)
+        say("recovery_ok", f"Recovery normal (resting HR {rhr}, HRV {hrv}).", rhr=rhr, hrv=hrv)
 
     # Energy
     bb = _day_slice(data["bb"], day)
@@ -909,9 +930,9 @@ def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
         hi = int(morning.max() if not morning.empty else bb.max())
         lo = int(bb.iloc[-1])
         if is_today:
-            say("bb_now", f"Body Battery peaked at {hi} and is at {lo} now.", hi=hi, lo=lo)
+            say("bb_now", f"Body Battery peaked {hi}, now {lo}.", hi=hi, lo=lo)
         else:
-            say("bb", f"Body Battery peaked at {hi} and finished at {lo}.", hi=hi, lo=lo)
+            say("bb", f"Body Battery {hi} → {lo}.", hi=hi, lo=lo)
 
     # Stress
     stress = [m for m in moments if m["kind"] in ("stress", "hr")]
@@ -919,12 +940,12 @@ def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
     if peaks:
         top = max(peaks, key=lambda m: m.get("peak", 0))
         n = len(peaks)
-        say("stress_peaks", f"Stress ran high {'once' if n == 1 else f'{n} times'}; "
-            f"the biggest was {int(top['peak'])} around {top['time']}.",
+        say("stress_peaks", f"Stress ran high {'once' if n == 1 else f'{n}×'} — "
+            f"biggest {int(top['peak'])} at {top['time']}.",
             n=n, peak=int(top["peak"]), time=top["time"])
         what = _said(top)
         if what:
-            say("you_said", f"You put it down to: {what}.", what=what)
+            say("you_said", f"You said: {what}.", what=what)
     elif not stress and not _day_slice(data["stress"], day).empty:
         say("stress_calm", "No big stress spikes.")
 
@@ -932,7 +953,7 @@ def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
     acts = [m for m in moments if m["kind"] == "activity"]
     if acts:
         names = [f"{m['title']} ({m['detail'].split(' · ')[0]})" for m in acts]
-        say("acts", f"You did {_and(names)}.", acts=names)
+        say("acts", f"Did {_and(names)}.", acts=names)
     else:
         say("acts_none", "No workouts recorded.")
     steps = _day_slice(data["steps"], day)
@@ -945,19 +966,26 @@ def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
     curve = curve[curve.index >= pd.Timestamp(day)] if not curve.empty else curve
     if not curve.empty:
         tir = int(round(((curve >= LOW_MMOL) & (curve <= 7.8)).mean() * 100))
-        say("glucose", f"Glucose was in range {tir}% of the time ({curve.min():.1f}–{curve.max():.1f} mmol/L).",
+        say("glucose", f"Glucose in range {tir}% ({curve.min():.1f}–{curve.max():.1f} mmol/L).",
             tir=tir, lo=f"{curve.min():.1f}", hi=f"{curve.max():.1f}")
         rises = [g for g in _glucose_moments(day, data) if g["kind"] == "glucose_rise"]
         if rises:
             big = max(rises, key=lambda g: g["rise"])
             meal = next((m for m in data["meals"] if m["id"] == big.get("meal_id")), None)
             after = _short(meal["description"], 36) if meal else ""
-            say("glucose_rise", f"The biggest rise was +{big['rise']:.1f} around {_hm(big['start'])}"
+            say("glucose_rise", f"Biggest rise +{big['rise']:.1f} at {_hm(big['start'])}"
                 + (f" after {after}" if after else "") + ".",
                 rise=f"{big['rise']:.1f}", time=_hm(big["start"]), after=after)
         lows = [m for m in moments if m["kind"] == "glucose_low"]
         if lows:
             say("glucose_lows", f"{_plural(len(lows), 'low')} under {LOW_MMOL}.", n=len(lows))
+        # What answering changed: lows the user put down to sensor pressure are
+        # out of the day's numbers above.
+        art_min = _artefact_minutes(day, data)
+        if art_min:
+            say("glucose_artefact",
+                f"{_duration_text(art_min)} you flagged as sensor pressure left out.",
+                mins=art_min, dur=_duration_text(art_min))
 
     asked = [m for m in moments if m.get("question")]
     left = sum(1 for m in asked if not m.get("answer"))
@@ -976,10 +1004,17 @@ def review_day(db_path: str, day: str, summary: dict[str, Any] | None = None,
     data = data if data is not None else load_range(db_path, day, day)
     moments = detect(day, data, summary)
     orphans = _attach_answers(moments, get_answers(db_path, day, day))
+    for m in moments:
+        a = m.get("answer")
+        if a:
+            tag = day_tags.tag_for(a.get("choice", ""), a.get("note", ""))
+            a["tag"] = tag
+            a["tag_label"] = day_tags.tag_label(tag)
     return {
         "date": day,
         "moments": moments,
         "orphan_answers": orphans,
+        "patterns": day_tags.patterns(db_path),
         "recap": recap(day, moments, data, summary) | {"summary": day_summary(day, moments, data, summary)},
         "has_data": bool(moments) or not _day_slice(data["stress"], day).empty,
     }
