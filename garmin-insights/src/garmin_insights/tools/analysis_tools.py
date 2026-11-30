@@ -13,11 +13,15 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 import difflib
 
 from garmin_insights.db.memory import MemoryStore
-from garmin_insights.stats_utils import NEXT_DAY_LAG_METRICS, benjamini_hochberg, pearson_r_p
+from garmin_insights.stats_utils import (
+    NEXT_DAY_LAG_METRICS,
+    benjamini_hochberg,
+    pearson_r_p,
+    scipy_stats,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -351,7 +355,7 @@ class AnalysisEngine:
         diff = mean_w - mean_wo
         pct = (diff / abs(mean_wo) * 100) if mean_wo != 0 else None
 
-        t_stat, p_val = stats.ttest_ind(vals_with, vals_without, equal_var=False)
+        t_stat, p_val = scipy_stats().ttest_ind(vals_with, vals_without, equal_var=False)
 
         return ComparisonResult(
             behavior=behavior, metric=metric,
@@ -464,7 +468,7 @@ class AnalysisEngine:
         p_value: float | None = None
         if n_on >= 2 and n_off >= 2:
             try:
-                _t, p_value = stats.ttest_ind(vals_on, vals_off, equal_var=False)
+                _t, p_value = scipy_stats().ttest_ind(vals_on, vals_off, equal_var=False)
                 p_value = float(p_value)
                 if p_value != p_value:  # NaN (zero-variance arm)
                     p_value = None
@@ -524,7 +528,7 @@ class AnalysisEngine:
             return None
 
         x = np.asarray(x_days, dtype=float)
-        slope, intercept, r_val, p_val, std_err = stats.linregress(x, values)
+        slope, intercept, r_val, p_val, std_err = scipy_stats().linregress(x, values)
 
         if abs(r_val) > 0.3:
             direction = "increasing" if slope > 0 else "decreasing"

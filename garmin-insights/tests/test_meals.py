@@ -638,7 +638,7 @@ def test_sluggishness_link_correlation_and_ranking(tmp_path, monkeypatch):
     assert slug["foods_by_energy"][-1]["median_energy"] == 5.0
 
     # Verify graceful pure-NumPy fallback when scipy is unavailable
-    monkeypatch.setattr(meals, "_scipy_stats", None)
+    monkeypatch.setattr(meals, "scipy_stats", lambda: None)
     fallback = meals.sluggishness_analysis(out["meals"])
     fb_corrs = {c["metric"]: c for c in fallback["correlations"]}
     assert fb_corrs["dip_mmol"]["r"] < -0.9

@@ -9,6 +9,9 @@ User=dan
 Group=dan
 WorkingDirectory=/home/dan/garmin-data
 EnvironmentFile=-/home/dan/garmin-data/.env
+# glibc allocates a 64 MB arena per thread by default; this app is
+# memory-bound on a Pi long before it is allocator-bound.
+Environment=MALLOC_ARENA_MAX=2
 EnvironmentFile=-/home/dan/garmin-data/deploy/mcp-%i.env
 # MCP_PORT comes from deploy/mcp-%i.env (dan=8765, helen=8766)
 ExecStart=/home/dan/garmin-data/.venv/bin/garmin-insights-mcp \

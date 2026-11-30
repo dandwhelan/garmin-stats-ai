@@ -8,7 +8,6 @@ import re
 from datetime import datetime, timedelta
 from typing import Generator
 
-import anthropic
 import requests
 
 from garmin_insights.config import Settings, get_settings
@@ -391,6 +390,10 @@ class HealthAgent:
             analysis=self._analysis,
             settings=self._settings,
         )
+
+        # Imported here, not at module scope: ~30 MB of RSS that the MCP
+        # servers (which hold no client) would otherwise pay for nothing.
+        import anthropic
 
         self._client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
 
