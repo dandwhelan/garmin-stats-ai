@@ -2161,8 +2161,9 @@ function renderPeakTime(data) {
 }
 
 // ---- Glucose (CGM) ----
-// Readings come pre-flagged from /api/glucose: early-sensor and compression-low
-// points are drawn grey and are already excluded from the stats server-side.
+// Readings come pre-flagged from /api/glucose: early-sensor, compression-low
+// and the lows you answered "lying on the sensor" for in My Day are drawn
+// grey and are already excluded from the stats server-side.
 const _MMOL_TO_MGDL = 18.0182;
 
 function _gluNum(valMmol, unit, valMgdl = null) {
@@ -2243,7 +2244,7 @@ function _glucoseChartConfig(pts, meals, { unit, isMgdl, lo, hi }, compact = fal
           borderWidth: compact ? 2 : 1.5, pointRadius: 0, tension: 0.2, spanGaps: false,
         },
         {
-          label: 'Excluded (early sensor / compression)',
+          label: 'Excluded (sensor warm-up / pressure)',
           data: flagged,
           borderColor: tc('#8892a4'),
           backgroundColor: tc('#8892a4'),
@@ -2325,8 +2326,9 @@ function renderGlucose(data, meals = []) {
       chip(`In ${lo}–${hi}`, w.tir_pct, '%') +
       chip('Variability (CV)', w.cv_pct, '%') +
       chip('Sensors', data.sensors) +
-      ((ex.early_sensor || ex.compression_low)
-        ? `<span class="glucose-stat muted"><small>Excluded</small><b>${ex.early_sensor || 0} early · ${ex.compression_low || 0} compression</b></span>`
+      ((ex.early_sensor || ex.compression_low || ex.user_artefact)
+        ? `<span class="glucose-stat muted"><small>Excluded</small><b>${ex.early_sensor || 0} early · ${ex.compression_low || 0} compression` +
+          `${ex.user_artefact ? ` · ${ex.user_artefact} you flagged` : ''}</b></span>`
         : '');
   }
 
