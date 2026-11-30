@@ -165,3 +165,52 @@ def test_a_felt_fine_answer_changes_no_numbers(tmp_path):
                    label="Glucose low 3.5", choice="Felt fine")
     assert day_tags.artefact_windows(db, day, day) == []
     assert glucose.daily_metrics(db, day, day)[day]["glucose_below_pct"] > 0
+
+
+def test_a_rise_answered_ate_something_offers_to_log_the_meal(tmp_path):
+    """The bridge from My Day into the food log."""
+    import pandas as pd
+    from garmin_insights.insights import meals as meals_mod
+
+    day = (datetime.now().date() - timedelta(days=2)).isoformat()
+    db = _db(tmp_path)
+    rows = []
+    t = pd.Timestamp(f"{day}T00:00")
+    while t < pd.Timestamp(f"{day}T23:55"):
+        # Flat 5.0, climbing to 9.0 from 13:00 and back down by 15:30.
+        if t < pd.Timestamp(f"{day}T13:00"):
+            v = 5.0
+        elif t <= pd.Timestamp(f"{day}T14:00"):
+            v = 5.0 + 4.0 * (t - pd.Timestamp(f"{day}T13:00")).total_seconds() / 3600
+        elif t <= pd.Timestamp(f"{day}T15:30"):
+            v = 9.0 - 4.0 * (t - pd.Timestamp(f"{day}T14:00")).total_seconds() / 5400
+        else:
+            v = 5.0
+        rows.append((t.strftime("%H:%M"), round(v, 2)))
+        t += pd.Timedelta(minutes=5)
+    _glucose_rows(db, day, rows)
+
+    rise = next(m for m in dr.review_day(db, day)["moments"] if m["kind"] == "glucose_rise")
+    # A prefill time is offered ten minutes before the climb, but no button
+    # until the user says they ate.
+    assert rise["meal_at"] == f"{day}T12:50"
+    assert "can_log_meal" not in rise
+
+    dr.save_answer(db, day, rise["key"], kind="glucose_rise", moment_time=rise["time"],
+                   label=rise["label"], choice="Ate something")
+    rise = next(m for m in dr.review_day(db, day)["moments"] if m["kind"] == "glucose_rise")
+    assert rise["can_log_meal"] is True and rise["answer"]["tag"] == "food"
+
+    # "Not sure" explains nothing, so nothing to log.
+    dr.save_answer(db, day, rise["key"], kind="glucose_rise", moment_time=rise["time"],
+                   label=rise["label"], choice="Not sure")
+    rise = next(m for m in dr.review_day(db, day)["moments"] if m["kind"] == "glucose_rise")
+    assert "can_log_meal" not in rise
+
+    # Once the meal is logged at that time the rise is attached to it: it stops
+    # being a question of its own and rides on the meal row instead.
+    meals_mod.save_meal(db, {"eaten_at": f"{day}T12:50", "description": "Sandwich", "carbs_g": 60})
+    moments = dr.review_day(db, day)["moments"]
+    assert not [m for m in moments if m["kind"] == "glucose_rise"]
+    meal_row = next(m for m in moments if m["kind"] == "meal")
+    assert "glucose 5.0 → 9.0" in meal_row["detail"] and "question" not in meal_row

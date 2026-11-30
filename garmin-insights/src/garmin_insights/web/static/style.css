@@ -2935,6 +2935,8 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .myday-summary-bullets li { display: flex; gap: 8px; align-items: baseline; text-wrap: pretty; }
 .myday-summary-bullets li::before { content: "▸"; color: var(--accent); font-size: 0.7rem; line-height: 1.6; flex: none; }
 .myday-patterns { margin-bottom: 14px; }
+.myday-log-meal { margin-top: 7px; border: 1px solid var(--accent); background: transparent; color: var(--accent); border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 0.78rem; cursor: pointer; }
+.myday-log-meal:hover { background: var(--surface2); }
 .myday-pattern-lines { margin: 0 0 6px; padding: 0; list-style: none; display: grid; gap: 7px; font-size: 0.84rem; line-height: 1.45; color: var(--text); }
 .myday-pattern-lines li { padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface2); text-wrap: pretty; }
 .myday-pattern-foot { margin: 0; font-size: 0.74rem; }
