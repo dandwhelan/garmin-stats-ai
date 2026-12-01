@@ -535,6 +535,7 @@ class GarminDB:
         conn = self._get_conn()
         cursor = conn.cursor()
 
+        wrote_cycle = False
         try:
             for point in points:
                 measurement = point.get('measurement')
@@ -906,6 +907,7 @@ class GarminDB:
                         'notes': fields.get('notes'),
                         'raw_json': fields.get('rawJson'),
                     }, ['date'])
+                    wrote_cycle = True
 
                 elif measurement == 'LactateThreshold':
                     # get_lactate_threshold emits ONE point per label — a speed
@@ -941,6 +943,8 @@ class GarminDB:
                             list(fields),
                         )
 
+            if wrote_cycle:
+                self._fill_cycle_lengths(cursor)
             conn.commit()
 
         except Exception as e:
@@ -952,6 +956,35 @@ class GarminDB:
             raise
         finally:
             conn.close()
+
+    @staticmethod
+    def _fill_cycle_lengths(cursor):
+        """Fill ``cycle_length`` for finished cycles from the next cycle's start.
+
+        Garmin's daily cycle payload carries ``predictedCycleLength`` but no
+        ``cycleLength``: the actual length only exists once the next cycle has
+        started, by which time the fetcher has stopped fetching those days. So
+        every cycle after the initial backfill stored NULL, and every reader
+        fell back to the prediction (a flat ~28). Each cycle's length is the
+        gap to the next distinct ``cycle_start_date``. Only NULLs are filled,
+        never a Garmin-supplied value, and gaps outside 15-60 days (tracking
+        paused, missing data) are left NULL rather than recorded as a cycle.
+        """
+        cursor.execute(
+            """
+            WITH starts AS (
+                SELECT DISTINCT cycle_start_date AS s FROM menstrual_cycle
+                WHERE cycle_start_date IS NOT NULL
+            ), lens AS (
+                SELECT s, CAST(julianday(LEAD(s) OVER (ORDER BY s)) - julianday(s) AS INTEGER) AS len
+                FROM starts
+            )
+            UPDATE menstrual_cycle
+            SET cycle_length = (SELECT len FROM lens WHERE lens.s = menstrual_cycle.cycle_start_date)
+            WHERE cycle_length IS NULL
+              AND cycle_start_date IN (SELECT s FROM lens WHERE len BETWEEN 15 AND 60)
+            """
+        )
 
     def _upsert(self, cursor, table, data, keys):
         """Helper to perform INSERT OR REPLACE style upsert."""

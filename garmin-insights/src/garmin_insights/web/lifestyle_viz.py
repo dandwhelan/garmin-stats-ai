@@ -463,15 +463,21 @@ class LifestyleService:
             df = pd.read_sql_query(sql, conn, params=(f"{start}T00:00:00", f"{end}T23:59:59"))
         if df.empty:
             return []
-        df["ts"] = pd.to_datetime(df["time"])
+        # The query already drops NULL levels and orders by time, so each day
+        # is one contiguous, sorted run: split the arrays at date changes
+        # rather than groupby + per-day dropna/sort (that was ~0.3 s of the
+        # Lifestyle endpoint's 0.5 s on the Pi).
+        ts = pd.to_datetime(df["time"], format="ISO8601")
+        hours = (ts - ts.iloc[0]).dt.total_seconds().to_numpy() / 3600
+        levels = df["body_battery_level"].astype(float).to_numpy()
+        dates = df["date"].to_numpy()
+        cuts = np.flatnonzero(dates[1:] != dates[:-1]) + 1
         out = []
-        for date, group in df.groupby("date"):
-            # Slope between first and last sample of the day, normalized to per hour
-            g = group.dropna(subset=["body_battery_level"]).sort_values("ts")
-            if len(g) < 4:
+        for date, x_all, y in zip(dates[np.r_[0, cuts]], np.split(hours, cuts), np.split(levels, cuts)):
+            # Least-squares slope across the day, in levels per hour
+            if len(y) < 4:
                 continue
-            x = (g["ts"] - g["ts"].iloc[0]).dt.total_seconds().values / 3600  # hours
-            y = g["body_battery_level"].astype(float).values
+            x = x_all - x_all[0]
             if x[-1] - x[0] < 4:  # need at least 4h of data
                 continue
             slope, _intercept = np.polyfit(x, y, 1)

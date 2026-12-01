@@ -8,6 +8,7 @@ pooled per-user inside UserContext.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -23,6 +24,7 @@ from typing import AsyncGenerator
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
 from garmin_insights.config import get_settings
@@ -114,7 +116,27 @@ app = FastAPI(
     lifespan=lifespan,
     default_response_class=SafeJSONResponse,
 )
-app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+# Compress API JSON and static assets (~600 KB of HTML/JS/CSS went out raw).
+# Starlette skips text/event-stream, so chat streaming is unaffected.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+class _VersionedStaticFiles(StaticFiles):
+    """Static files; a request carrying ``?v=`` is cached for a year.
+
+    index.html's asset URLs carry a hash of each file's contents (see
+    ``_render_index``), so any edit changes the URL and a long cache can never
+    serve stale code. Unversioned requests keep the default revalidation.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200 and b"v=" in scope.get("query_string", b""):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
+app.mount("/static", _VersionedStaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 
 # ------------------------------------------------------------------
@@ -422,10 +444,40 @@ def _evict_scale_sessions() -> None:
 async def index():
     # Always revalidate the HTML so new ?v= asset references reach the client
     # immediately; the versioned static files themselves stay cacheable.
-    return HTMLResponse(
-        content=(_STATIC_DIR / "index.html").read_text(encoding="utf-8"),
-        headers={"Cache-Control": "no-cache"},
-    )
+    return HTMLResponse(content=_render_index(), headers={"Cache-Control": "no-cache"})
+
+
+_STATIC_REF = re.compile(r'(/static/([\w./-]+?))\?v=[^"\']*')
+_index_cache: tuple[tuple, str] | None = None
+
+
+def _render_index() -> str:
+    """index.html with every ``/static/<file>?v=…`` set to a hash of that file.
+
+    Hand-bumped version strings could be forgotten; a content hash can't, so
+    the static files can be cached for a year. Re-rendered only when
+    index.html or a referenced file's mtime changes.
+    """
+    global _index_cache
+    html_path = _STATIC_DIR / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+    names = sorted({m.group(2) for m in _STATIC_REF.finditer(html)})
+    stamp = tuple(
+        (n, (_STATIC_DIR / n).stat().st_mtime_ns if (_STATIC_DIR / n).is_file() else 0)
+        for n in names
+    ) + (("index.html", html_path.stat().st_mtime_ns),)
+    if _index_cache is not None and _index_cache[0] == stamp:
+        return _index_cache[1]
+
+    def _hashed(m: re.Match) -> str:
+        f = _STATIC_DIR / m.group(2)
+        if not f.is_file():
+            return m.group(0)
+        return f"{m.group(1)}?v={hashlib.sha1(f.read_bytes()).hexdigest()[:12]}"
+
+    rendered = _STATIC_REF.sub(_hashed, html)
+    _index_cache = (stamp, rendered)
+    return rendered
 
 
 @app.get("/api/users")
@@ -2602,11 +2654,18 @@ def _serve_with_mcp(web_host: str, web_port: int, mcp_apps, mcp_host: str) -> No
         def capture_signals(self):
             yield
 
-    web_config = uvicorn.Config(app, host=web_host, port=web_port, reload=False)
+    # Bounded graceful shutdown: an open MCP session or browser connection
+    # otherwise holds the process half-stopped forever, and run-user.sh then
+    # sees it as alive and never starts a replacement.
+    grace = 5
+    web_config = uvicorn.Config(
+        app, host=web_host, port=web_port, reload=False, timeout_graceful_shutdown=grace,
+    )
     servers: list[tuple[str, uvicorn.Server]] = [("web", _Server(web_config))]
     for user, port, mcp_app in mcp_apps:
         cfg = uvicorn.Config(
             mcp_app, host=mcp_host, port=port, log_config=None, access_log=False,
+            timeout_graceful_shutdown=grace,
         )
         servers.append((f"mcp:{user}", _Server(cfg)))
 

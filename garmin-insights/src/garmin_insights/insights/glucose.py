@@ -31,6 +31,8 @@ import csv
 import io
 import logging
 import sqlite3
+import threading
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Sequence
 
@@ -706,6 +708,53 @@ def _utc_window(start: str, end: str, pad_days: int = 0) -> tuple[datetime, date
     return s, e
 
 
+_FLAGGED_CACHE: "OrderedDict[tuple, pd.DataFrame]" = OrderedDict()
+_FLAGGED_CACHE_MAX = 16
+_FLAGGED_CACHE_LOCK = threading.Lock()
+
+
+def _readings_census(db_path: str, s_utc: datetime, e_utc: datetime) -> tuple | None:
+    """(count, newest time, sum of mg/dL) for the window — changes whenever a
+    reading in it is added, removed or corrected. One index-range scan."""
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            return conn.execute(
+                "SELECT COUNT(*), MAX(time), TOTAL(mg_dl) FROM glucose_readings "
+                "WHERE time >= ? AND time < ?",
+                (_utc_iso(s_utc), _utc_iso(e_utc)),
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return None  # no table yet: don't cache
+
+
+def _flagged_readings(db_path: str, s_utc: datetime, e_utc: datetime) -> pd.DataFrame:
+    """``flag_quality(load_readings(...))``, memoised on the window's census.
+
+    One dashboard load asked for the same window up to four times (meal
+    analysis, suggestions, sensor plan, daily metrics), ~0.1 s each on the Pi.
+    The census check makes a cache hit safe: any new or corrected reading in
+    the window changes the key. Callers get a copy, never the cached frame.
+    """
+    census = _readings_census(db_path, s_utc, e_utc)
+    key = (db_path, s_utc, e_utc, census)
+    if census is not None:
+        with _FLAGGED_CACHE_LOCK:
+            hit = _FLAGGED_CACHE.get(key)
+            if hit is not None:
+                _FLAGGED_CACHE.move_to_end(key)
+                return hit.copy()
+    df = flag_quality(load_readings(db_path, s_utc, e_utc))
+    if census is not None:
+        with _FLAGGED_CACHE_LOCK:
+            _FLAGGED_CACHE[key] = df.copy()
+            while len(_FLAGGED_CACHE) > _FLAGGED_CACHE_MAX:
+                _FLAGGED_CACHE.popitem(last=False)
+    return df
+
+
 def load_flagged(db_path: str, start: str, end: str,
                  user_artefacts: Sequence[Any] | None = None) -> pd.DataFrame:
     """Flagged readings covering local days [start, end].
@@ -715,10 +764,9 @@ def load_flagged(db_path: str, start: str, end: str,
     falsely mark its readings as early-sensor). Trimmed back to the window.
     """
     s_utc, e_utc = _utc_window(start, end, pad_days=15)
-    df = load_readings(db_path, s_utc, e_utc)
+    df = _flagged_readings(db_path, s_utc, e_utc)
     if df.empty:
-        return flag_quality(df)
-    df = flag_quality(df)
+        return df
     if user_artefacts is None:
         from garmin_insights.insights.day_tags import artefact_anchors
         lead = (datetime.strptime(start, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
