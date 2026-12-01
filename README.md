@@ -240,12 +240,12 @@ garmin-insights status        # check DB + API connectivity
 
 ### MCP (Cursor / Claude Desktop / Antigravity)
 
-Two always-on servers on the Pi, one per user — each only ever reads that user's DB:
+Two always-on endpoints on the Pi, one per user — each only ever reads that user's DB. Both are served from the web dashboard's process (`MCP_SERVERS=dan:8765,helen:8766`):
 
-| Client entry | URL | systemd unit |
-|---|---|---|
-| `garmin-dan` | `http://192.168.4.148:8765/mcp` | `garmin-insights-mcp@dan` |
-| `garmin-helen` | `http://192.168.4.148:8766/mcp` | `garmin-insights-mcp@helen` |
+| Client entry | URL |
+|---|---|
+| `garmin-dan` | `http://192.168.4.148:8765/mcp` |
+| `garmin-helen` | `http://192.168.4.148:8766/mcp` |
 
 Each server carries the in-app agent's full guidance (medical knowledge base, evidence-tier wording rules, identity) as its MCP instructions, names its user, and adds `get_current_context` (today's date, cycle phase, environmental confounders, deterministic findings) and `get_evidence(rule)` (citations for knowledge-base rules). The scan prompts (`morning` … `weekly`) are built live with today's findings. Read-only unless `--allow-writes`.
 

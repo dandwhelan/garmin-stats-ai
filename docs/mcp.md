@@ -8,18 +8,31 @@ client's own model does the reasoning, the server supplies data and context.
 - **One server = one user.** There is no user switching inside a server.
 - **Read-only by default.** `--allow-writes` adds `save_user_note`,
   `save_daily_note`, `start_experiment` and `evaluate_experiment`.
-- Independent of the web dashboard — it reads the SQLite DB directly.
+- On the Pi both endpoints are served **from the web dashboard's process**
+  (`MCP_SERVERS`), sharing its loaded libraries — about 95 MB less per user
+  than a separate process. Standalone (`garmin-insights-mcp`) still works for
+  stdio clients and other machines.
 
 ## Which server is which
 
-Both run always-on on the Pi as instances of one systemd template unit:
+Both run always-on on the Pi inside the web dashboard process:
 
-| Client entry | URL | systemd unit | Data |
-|---|---|---|---|
-| `garmin-dan` | `http://192.168.4.148:8765/mcp` | `garmin-insights-mcp@dan` | `users/dan.env` → Dan's DB |
-| `garmin-helen` | `http://192.168.4.148:8766/mcp` | `garmin-insights-mcp@helen` | `users/helen.env` → Helen's DB |
+| Client entry | URL | Data |
+|---|---|---|
+| `garmin-dan` | `http://192.168.4.148:8765/mcp` | `users/dan.env` → Dan's DB |
+| `garmin-helen` | `http://192.168.4.148:8766/mcp` | `users/helen.env` → Helen's DB |
 
-The unit passes `--user %i`; the port comes from `deploy/mcp-<user>.env`.
+They come from these lines in the dashboard owner's env file (`users/helen.env`,
+the one with `START_WEB=true`):
+
+```bash
+MCP_SERVERS=dan:8765,helen:8766        # user:port, one endpoint each
+MCP_ALLOWED_HOSTS=192.168.4.148:*      # extra Host headers; localhost/127.0.0.1/pi5 always allowed
+# MCP_HOST=0.0.0.0                     # default
+# MCP_ALLOW_WRITES=false               # default — write tools hidden
+```
+
+Leave `MCP_SERVERS` empty to run the dashboard without MCP endpoints.
 
 Each server also **identifies itself**, so a swapped port can't silently mix
 people up: the MCP server name is `garmin-insights-<user>`, its instructions
@@ -148,22 +161,21 @@ Each stdio launch rebuilds the 90-day cache, so the first call is slower.
 ```bash
 pip install -e "garmin-insights[mcp]"          # mcp>=2
 
-sudo systemctl status  garmin-insights-mcp@dan garmin-insights-mcp@helen
-sudo systemctl restart garmin-insights-mcp@dan garmin-insights-mcp@helen
-journalctl -u 'garmin-insights-mcp@*' -f
+# Restart = restart the web dashboard (cron's run-helen.sh starts it again
+# within 10 min, or run it straight away):
+pkill -f '[.]venv/bin/garmin-insights web'; bash scripts/run-helen.sh
+tail -f logs/helen-web.log        # "Uvicorn running on http://0.0.0.0:8765" etc.
 ```
 
-Restart after any Python change — the instructions are built at startup.
-Files: `deploy/garmin-insights-mcp@.service`, `deploy/mcp-dan.env`,
-`deploy/mcp-helen.env`. After editing the unit:
+Restart after any Python change — the instructions are built at startup. An
+MCP port that can't bind (e.g. an old standalone server still holds it) is
+logged and skipped; the dashboard keeps running.
 
-```bash
-sudo cp deploy/garmin-insights-mcp@.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl restart garmin-insights-mcp@dan garmin-insights-mcp@helen
-```
+The old one-process-per-user systemd template (`deploy/garmin-insights-mcp@.service`,
+`deploy/mcp-<user>.env`) is kept for a machine without the dashboard. On the Pi it
+is disabled — don't enable it alongside `MCP_SERVERS`, they would fight over the ports.
 
-CLI flags: `--user <id>`, `--transport stdio|streamable-http|sse`,
+Standalone CLI flags: `--user <id>`, `--transport stdio|streamable-http|sse`,
 `--host`, `--port`, `--allowed-host <host:port>` (repeatable; DNS-rebinding
 protection only accepts listed Host headers — the unit lists the Pi's LAN IP,
 `pi5`, and localhost), `--allow-writes`, `-v`.
@@ -173,9 +185,9 @@ protection only accepts listed Host headers — the unit lists the Pi's LAN IP,
 | Symptom | Fix |
 |---|---|
 | Answers about the wrong person | Check the port ↔ entry mapping above; ask the model to call `get_current_context` — it names the user |
-| HTTP 421 / "Invalid Host header" | Add the hostname you connect with via `--allowed-host` in the unit |
+| HTTP 421 / "Invalid Host header" | Add the hostname you connect with to `MCP_ALLOWED_HOSTS` (standalone: `--allowed-host`) |
 | `Unknown user 'dan'` | The root `.env` needs `USERS=dan:…,helen:…` |
-| Timeout from Windows | `systemctl status` on the Pi; confirm the Pi's IP (`hostname -I`) |
+| Timeout from Windows | Is the dashboard running (`ss -ltn \| grep 876`)? Confirm the Pi's IP (`hostname -I`) |
 | Claude Desktop: config saved, no tools | Use the MSIX virtualized config path above |
 | Stale context (yesterday's date) | Shouldn't happen — date/cycle/findings are computed per call; only the static instructions need a restart |
 

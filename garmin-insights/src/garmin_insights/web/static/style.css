@@ -2833,7 +2833,10 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .journal-glucose-chart-caption[hidden] { display: none; }
 
 @media (max-width: 860px) {
-  .journal-exp-grid { grid-template-columns: 1fr; gap: 24px; }
+  /* minmax(0, …), not 1fr: a bare 1fr column grows to its widest content,
+     so the recent-meals chip strip (meant to scroll inside the card)
+     stretched the whole page sideways on phones. */
+  .journal-exp-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
 }
 @media (max-width: 640px) {
   #tab-journal, #tab-entities { padding: 16px 14px 96px; }

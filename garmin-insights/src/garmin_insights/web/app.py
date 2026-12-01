@@ -2554,6 +2554,87 @@ async def generate_prompt(body: PromptRequest):
 # Entry point
 # ------------------------------------------------------------------
 
+def _build_mcp_apps(settings) -> list[tuple[str, int, Any]]:
+    """(user, port, Starlette app) for each MCP_SERVERS entry that builds.
+
+    A user that fails (unknown id, unreadable DB, missing ``mcp`` extra) is
+    logged and skipped: the dashboard must come up regardless.
+    """
+    from garmin_insights.mcp_server import build_user_http_app, parse_mcp_servers
+
+    try:
+        specs = parse_mcp_servers(settings.mcp_servers)
+    except ValueError as e:
+        logger.error("Ignoring MCP_SERVERS: %s", e)
+        return []
+    allowed = [h.strip() for h in settings.mcp_allowed_hosts.split(",") if h.strip()]
+    apps = []
+    for user, port in specs:
+        try:
+            mcp_app = build_user_http_app(
+                user,
+                host=settings.mcp_host,
+                allowed_hosts=allowed,
+                allow_writes=settings.mcp_allow_writes,
+            )
+        except (Exception, SystemExit) as e:  # resolve_user_settings exits on an unknown user
+            logger.error("MCP server for %s not started: %s", user, e)
+            continue
+        apps.append((user, port, mcp_app))
+    return apps
+
+
+def _serve_with_mcp(web_host: str, web_port: int, mcp_apps, mcp_host: str) -> None:
+    """Run the dashboard and each user's MCP endpoint on one event loop.
+
+    uvicorn's per-server signal capture would leave only the last server
+    listening for SIGTERM, so it is switched off and one loop handler stops
+    every server together. An MCP port that cannot bind is logged and
+    dropped; only the dashboard's own failure ends the process.
+    """
+    import signal
+    from contextlib import contextmanager
+
+    import uvicorn
+
+    class _Server(uvicorn.Server):
+        @contextmanager
+        def capture_signals(self):
+            yield
+
+    web_config = uvicorn.Config(app, host=web_host, port=web_port, reload=False)
+    servers: list[tuple[str, uvicorn.Server]] = [("web", _Server(web_config))]
+    for user, port, mcp_app in mcp_apps:
+        cfg = uvicorn.Config(
+            mcp_app, host=mcp_host, port=port, log_config=None, access_log=False,
+        )
+        servers.append((f"mcp:{user}", _Server(cfg)))
+
+    async def guarded(label: str, server: uvicorn.Server) -> None:
+        try:
+            await server.serve()
+        except (OSError, SystemExit) as e:  # uvicorn exits on a port it can't bind
+            if label == "web":
+                raise
+            logger.error("%s stopped: %s", label, e)
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+
+        def stop_all() -> None:
+            for _, s in servers:
+                s.should_exit = True
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop_all)
+        for label, s in servers[1:]:
+            logger.info("%s listening on http://%s:%s/mcp", label, mcp_host, s.config.port)
+        await asyncio.gather(*(guarded(label, s) for label, s in servers))
+
+    with asyncio.Runner(loop_factory=web_config.get_loop_factory()) as runner:
+        runner.run(main())
+
+
 def run_server(host: str | None = None, port: int | None = None):
     import uvicorn
     settings = get_settings()
@@ -2562,12 +2643,18 @@ def run_server(host: str | None = None, port: int | None = None):
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
-    uvicorn.run(
-        "garmin_insights.web.app:app",
-        host=host or settings.web_host,
-        port=port or settings.web_port,
-        reload=False,
-    )
+    web_host = host or settings.web_host
+    web_port = port or settings.web_port
+    mcp_apps = _build_mcp_apps(settings) if settings.mcp_servers.strip() else []
+    if not mcp_apps:
+        uvicorn.run(
+            "garmin_insights.web.app:app",
+            host=web_host,
+            port=web_port,
+            reload=False,
+        )
+        return
+    _serve_with_mcp(web_host, web_port, mcp_apps, settings.mcp_host)
 
 
 if __name__ == "__main__":

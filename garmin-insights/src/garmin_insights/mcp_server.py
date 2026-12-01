@@ -406,6 +406,80 @@ def create_mcp_server(
     return mcp
 
 
+MCP_HTTP_PATH = "/mcp"
+_DEFAULT_ALLOWED_HOSTS = ("localhost:*", "127.0.0.1:*", "pi5:*")
+
+
+def http_security(host: str, allowed_hosts: list[str] | None = None):
+    """Allowed Host headers + transport security for an HTTP MCP endpoint.
+
+    Always allows localhost, 127.0.0.1 and pi5, plus the bind host when it is
+    a specific address. Listening on all interfaces relies on the operator
+    passing the Pi's LAN address (e.g. ``192.168.4.148:*``).
+    """
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    allowed = list(allowed_hosts or [])
+    for h in _DEFAULT_ALLOWED_HOSTS:
+        if h not in allowed:
+            allowed.append(h)
+    if host not in ("0.0.0.0", "::"):
+        pattern = f"{host}:*"
+        if pattern not in allowed:
+            allowed.append(pattern)
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed,
+        allowed_origins=["*"],
+    )
+    return allowed, security
+
+
+def parse_mcp_servers(spec: str) -> list[tuple[str, int]]:
+    """``"dan:8765, helen:8766"`` → ``[("dan", 8765), ("helen", 8766)]``.
+
+    Raises ValueError on a malformed entry or a repeated user / port.
+    """
+    pairs: list[tuple[str, int]] = []
+    for raw in (spec or "").split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        user, sep, port = item.rpartition(":")
+        user = user.strip()
+        if not sep or not user or not port.strip().isdigit():
+            raise ValueError(f"MCP_SERVERS entry {item!r} is not user:port")
+        pairs.append((user, int(port)))
+    users = [u for u, _ in pairs]
+    ports = [p for _, p in pairs]
+    if len(set(users)) != len(users) or len(set(ports)) != len(ports):
+        raise ValueError(f"MCP_SERVERS repeats a user or port: {spec!r}")
+    return pairs
+
+
+def build_user_http_app(
+    user: str,
+    *,
+    host: str,
+    allowed_hosts: list[str] | None = None,
+    allow_writes: bool = False,
+):
+    """One user's streamable-HTTP MCP app (Starlette), ready for uvicorn.
+
+    The web server hosts these in its own process (``MCP_SERVERS``) so the
+    MCP endpoints share its already-loaded libraries.
+    """
+    settings = resolve_user_settings(user)
+    context = AgentContext(settings, user_id=user)
+    mcp = create_mcp_server(context.handler, allow_writes=allow_writes, context=context)
+    _, security = http_security(host, allowed_hosts)
+    return mcp.streamable_http_app(
+        streamable_http_path=MCP_HTTP_PATH,
+        transport_security=security,
+        host=host,
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="MCP server for Garmin Insights health data tools",
@@ -479,31 +553,10 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     # HTTP transports — allow LAN clients to connect from Windows.
-    from mcp.server.transport_security import TransportSecuritySettings
-
-    allowed = list(args.allowed_host or [])
-    for h in ("localhost:*", "127.0.0.1:*", "pi5:*"):
-        if h not in allowed:
-            allowed.append(h)
-    # Always allow the bind host (and common LAN IP form with any port).
-    if args.host not in ("0.0.0.0", "::"):
-        pattern = f"{args.host}:*"
-        if pattern not in allowed:
-            allowed.append(pattern)
-    else:
-        # Listening on all interfaces — accept any Host on private LAN ranges
-        # the operator listed, plus the machine hostname. Operators should
-        # pass --allowed-host 192.168.x.x:* for their Pi's LAN IP.
-        pass
-
-    security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=allowed,
-        allowed_origins=["*"],
-    )
+    allowed, security = http_security(args.host, args.allowed_host)
 
     if args.transport == "streamable-http":
-        path = "/mcp"
+        path = MCP_HTTP_PATH
         logger.info(
             "HTTP MCP listening on http://%s:%s%s (allowed_hosts=%s)",
             args.host if args.host != "0.0.0.0" else "<all-interfaces>",

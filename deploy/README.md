@@ -6,7 +6,7 @@
 |------|---------|
 | `garmin-insights.service` | Runs the web server on boot (one instance, all users) |
 | `garmin-fetch@.service` | Template — one running instance per Garmin account |
-| `garmin-insights-mcp@.service` | Always-on MCP HTTP for Windows clients (`@dan` :8765, `@helen` :8766) — see [docs/mcp.md](../docs/mcp.md) |
+| `garmin-insights-mcp@.service` | Standalone per-user MCP HTTP server. **Not used on the Pi** — the dashboard serves :8765/:8766 itself via `MCP_SERVERS`; enabling this as well would clash on the ports. See [docs/mcp.md](../docs/mcp.md) |
 
 ---
 
