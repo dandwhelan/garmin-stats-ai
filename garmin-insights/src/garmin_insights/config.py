@@ -93,6 +93,18 @@ class Settings(BaseSettings):
     web_host: str = "0.0.0.0"
     web_port: int = 8080
 
+    # MCP servers hosted inside the web process (optional). Comma-separated
+    # "user_id:port" pairs, e.g. "dan:8765,helen:8766": each user gets its own
+    # streamable-HTTP MCP endpoint at http://<host>:<port>/mcp, served by the
+    # web server's event loop instead of a separate process (each standalone
+    # MCP process re-loaded numpy/pandas — ~95 MB apiece on the Pi).
+    mcp_servers: str = ""
+    mcp_host: str = "0.0.0.0"
+    # Extra allowed Host headers (comma-separated), e.g. "192.168.4.148:*".
+    # localhost / 127.0.0.1 / pi5 are always allowed.
+    mcp_allowed_hosts: str = ""
+    mcp_allow_writes: bool = False
+
     # Scheduler
     scan_times: str = "06:00,12:00,18:00,22:00"
 

@@ -185,3 +185,27 @@ def test_context_server_is_named_per_user_and_exposes_context_tools(monkeypatch)
 
     asyncio.run(_check())
     assert server.name == "garmin-insights-helen"
+
+
+def test_parse_mcp_servers_pairs_and_rejects_bad_specs():
+    from garmin_insights.mcp_server import parse_mcp_servers
+
+    assert parse_mcp_servers("") == []
+    assert parse_mcp_servers(" dan:8765 , helen:8766 ,") == [("dan", 8765), ("helen", 8766)]
+    for bad in ("dan", "dan:", ":8765", "dan:abc", "dan:8765,dan:8766", "dan:8765,helen:8765"):
+        with pytest.raises(ValueError):
+            parse_mcp_servers(bad)
+
+
+def test_http_security_always_allows_local_names_and_bind_host():
+    pytest.importorskip("mcp.server.transport_security")
+    from garmin_insights.mcp_server import http_security
+
+    allowed, security = http_security("0.0.0.0", ["192.168.4.148:*"])
+    assert allowed[0] == "192.168.4.148:*"
+    assert {"localhost:*", "127.0.0.1:*", "pi5:*"} <= set(allowed)
+    assert "0.0.0.0:*" not in allowed
+    assert security.enable_dns_rebinding_protection
+
+    allowed, _ = http_security("10.0.0.5")
+    assert "10.0.0.5:*" in allowed
