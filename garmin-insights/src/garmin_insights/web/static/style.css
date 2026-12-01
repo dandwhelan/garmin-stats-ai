@@ -2454,7 +2454,6 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   box-shadow: 0 0 0 6px var(--shell), 0 0 0 7px var(--hair), var(--shadow);
 }
 .journal-layout { gap: 26px; }
-.journal-editor h2, .journal-recent h3, .entities-section > h2 { font-family: var(--font-display); letter-spacing: -0.02em; }
 /* .primary-btn (Save note, Upload to Garmin) previously had no rule at all. */
 .primary-btn {
   background: var(--accent); color: var(--on-accent);
@@ -2749,7 +2748,17 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   padding: 1.25rem;
   box-shadow: 0 0 0 6px var(--shell), 0 0 0 7px var(--hair), var(--shadow);
 }
-.journal-card h2 { margin-top: 0; font-family: var(--font-display); letter-spacing: -0.02em; }
+/* Card titles on Journal and Entities match the dashboard's chart titles
+   (.chart-header h2), and their sub-headings match the dashboard's (.meal-subblock h3).
+   They used --font-display at the browser's default h2 size, so the same kind of
+   heading came out 15px or 22.5px depending on the card. --font-display stays for
+   hero numbers and page headlines. */
+.journal-card h2, .journal-editor h2, .entities-section > h2 {
+  font: 500 1rem var(--font-read); letter-spacing: normal; margin-top: 0;
+}
+.journal-card h3, .journal-recent h3, .myday-side h3 {
+  font: 600 0.9rem var(--font-read); letter-spacing: normal;
+}
 .journal-card.meal-form,
 .journal-card.checkin-form,
 .journal-card.glucose-import,
