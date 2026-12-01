@@ -2602,11 +2602,18 @@ def _serve_with_mcp(web_host: str, web_port: int, mcp_apps, mcp_host: str) -> No
         def capture_signals(self):
             yield
 
-    web_config = uvicorn.Config(app, host=web_host, port=web_port, reload=False)
+    # Bounded graceful shutdown: an open MCP session or browser connection
+    # otherwise holds the process half-stopped forever, and run-user.sh then
+    # sees it as alive and never starts a replacement.
+    grace = 5
+    web_config = uvicorn.Config(
+        app, host=web_host, port=web_port, reload=False, timeout_graceful_shutdown=grace,
+    )
     servers: list[tuple[str, uvicorn.Server]] = [("web", _Server(web_config))]
     for user, port, mcp_app in mcp_apps:
         cfg = uvicorn.Config(
             mcp_app, host=mcp_host, port=port, log_config=None, access_log=False,
+            timeout_graceful_shutdown=grace,
         )
         servers.append((f"mcp:{user}", _Server(cfg)))
 
