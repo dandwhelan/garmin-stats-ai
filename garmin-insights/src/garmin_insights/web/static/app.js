@@ -2977,6 +2977,7 @@ async function deleteCheckin(id) {
 // ---- Meal log (Journal tab) ----
 const MEAL_MACROS = ['carbs_g', 'sugar_g', 'protein_g', 'fat_g', 'fibre_g', 'kcal'];
 let _mealEditId = null;
+let _mealEditOriginal = null;  // the row as it was, so an edit can be undone
 let _mealSource = 'manual';
 let _mealEstimate = null;
 
@@ -2992,7 +2993,117 @@ function _localNowInput() {
   return d.toISOString().slice(0, 16);
 }
 
-function _mealStatus(msg) { const el = document.getElementById('meal-status'); if (el) el.textContent = msg; }
+// Status line under the form. `kind` colours it ('ok' | 'error'); `action`
+// adds one inline button (Undo, Try again) that lives until the next status.
+function _mealStatus(msg, opts = {}) {
+  const el = document.getElementById('meal-status');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.toggle('error', opts.kind === 'error');
+  el.classList.toggle('ok', opts.kind === 'ok');
+  if (opts.action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'meal-status-action';
+    b.textContent = opts.action.label;
+    b.addEventListener('click', opts.action.fn, { once: true });
+    el.append(' ', b);
+  }
+}
+
+// One request at a time: a second tap on Save (or Save during an estimate)
+// used to send the meal twice.
+let _mealBusy = false;
+const _MEAL_BUSY_IDS = ['meal-save', 'meal-text-btn', 'meal-photo-btn', 'meal-photo-camera-btn',
+  'meal-barcode-btn', 'meal-barcode-scan', 'meal-barcode-open'];
+function _setMealBusy(on, btnId, label) {
+  _mealBusy = on;
+  for (const id of _MEAL_BUSY_IDS) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.disabled = on;
+    if (!on && el.dataset.idleLabel != null) { el.textContent = el.dataset.idleLabel; delete el.dataset.idleLabel; }
+  }
+  const btn = on && btnId ? document.getElementById(btnId) : null;
+  if (btn && label) { btn.dataset.idleLabel = btn.textContent; btn.textContent = label; }
+}
+
+function _mealFailText(e) {
+  if (e?.name === 'AbortError') return 'it took too long';
+  if (e instanceof TypeError) return 'the dashboard could not be reached';
+  return e?.message || 'unknown error';
+}
+
+// The "When" box follows the clock until the user picks a time. It used to be
+// set once at page load, so a tab left open logged lunch at breakfast time.
+let _mealTimeAuto = true;
+let _mealTimeSetAt = 0;
+const _MEAL_TIME_STALE_MS = 10 * 60 * 1000;
+
+function _localInput(d) {
+  const c = new Date(d.getTime());
+  c.setMinutes(c.getMinutes() - c.getTimezoneOffset());
+  return c.toISOString().slice(0, 16);
+}
+
+function _markTimeChip(ago) {
+  document.querySelectorAll('#meal-time-chips .meal-time-chip').forEach(b => {
+    b.classList.toggle('active', ago != null && Number(b.dataset.ago) === ago);
+  });
+}
+
+// Set the meal time. auto=true means "now, and keep following the clock".
+function _setMealTime(value, auto, ago = null) {
+  const el = document.getElementById('meal-time');
+  if (!el) return;
+  const dayBefore = el.value.slice(0, 10);
+  el.value = value;
+  _mealTimeAuto = !!auto;
+  _mealTimeSetAt = auto ? 0 : Date.now();
+  _markTimeChip(auto ? 0 : ago);
+  if (dayBefore && dayBefore !== value.slice(0, 10)) loadMealLog();
+}
+
+// Bring a clock-following time up to date. A hand-picked time is left alone
+// while a meal is being written, and released once it has sat unused.
+function _refreshMealTime() {
+  const el = document.getElementById('meal-time');
+  if (!el || _mealEditId != null || _mealBusy || document.activeElement === el) return;
+  if (!_mealTimeAuto) {
+    const idle = !document.getElementById('meal-desc')?.value.trim();
+    if (!(idle && Date.now() - _mealTimeSetAt > _MEAL_TIME_STALE_MS)) return;
+  }
+  const now = _localNowInput();
+  if (el.value !== now || !_mealTimeAuto) _setMealTime(now, true);
+}
+
+// Everything that shows meals, refreshed after a save / delete / undo.
+function _afterMealChange(day) {
+  loadMealLog();
+  loadCheckins();
+  if (_foodInit) loadFood();
+  // The meal may explain a My Day moment (a glucose rise): reload that day.
+  if (_mydayDate && _mydayDate === day) openMyDay(_mydayDate);
+}
+
+// A saved meal row back into the shape POST /api/meals takes.
+function _mealBodyFrom(m) {
+  const body = { user: activeUser, eaten_at: m.eaten_at.slice(0, 16), description: m.description,
+    source: m.source || 'manual', servings: m.servings || 1 };
+  for (const k of MEAL_MACROS) body[k] = m[k] ?? null;
+  const tags = Array.isArray(m.tags) ? m.tags : String(m.tags || '').split(',').map(t => t.trim()).filter(Boolean);
+  if (tags.length) body.tags = tags;
+  return body;
+}
+
+async function _postMeal(body) {
+  const res = await fetch('/api/meals', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
+  return out;
+}
 
 // Macros as entered for ONE portion, so the × stepper can rescale them.
 let _mealPerServing = null;
@@ -3009,6 +3120,18 @@ function _snapshotPerServing() {
     const v = document.getElementById(`meal-${k}`).value;
     _mealPerServing[k] = v === '' ? null : Number(v) / n;
   }
+}
+
+// − / + beside the portions box: halves below one, then steps of a half.
+function _stepServings(dir) {
+  const el = document.getElementById('meal-servings');
+  if (!el) return;
+  const v = _mealServings();
+  let next;
+  if (dir > 0) next = v < 0.5 ? 0.5 : v < 1 ? 1 : Math.floor(v * 2) / 2 + 0.5;
+  else next = v <= 0.5 ? 0.25 : v <= 1 ? 0.5 : Math.ceil(v * 2) / 2 - 0.5;
+  el.value = Math.min(20, Math.max(0.25, next));
+  _applyServings();
 }
 
 function _applyServings() {
@@ -3036,8 +3159,9 @@ function _fillMealForm(m, source) {
 }
 
 function _resetMealForm() {
-  _mealEditId = null; _mealSource = 'manual'; _mealEstimate = null;
-  document.getElementById('meal-time').value = _localNowInput();
+  _mealEditId = null; _mealEditOriginal = null; _mealSource = 'manual'; _mealEstimate = null;
+  _setMealTime(_localNowInput(), true);
+  _showBarcodeRow(false);
   for (const id of ['meal-desc', 'meal-tags', 'meal-barcode', 'meal-grams', ...MEAL_MACROS.map(k => `meal-${k}`)]) {
     const el = document.getElementById(id); if (el) el.value = '';
   }
@@ -3092,7 +3216,7 @@ async function loadMealLog() {
       const cancelBtn = document.getElementById('meal-cancel');
       if (cancelBtn) cancelBtn.hidden = true;
       if (document.getElementById('meal-quick-save')?.checked) {
-        document.getElementById('meal-time').value = _localNowInput();
+        if (_mealBusy) return;
         _fillMealForm(staple, 'repeat');
         saveMeal();
       } else {
@@ -3107,15 +3231,17 @@ async function loadMealLog() {
           `<span class="meal-name" title="${escapeHtml(m.description)}">${escapeHtml(_mealShort(m.description, 46))}` +
           `${m.servings > 1 ? ` ×${m.servings}` : ''}${m.carbs_g != null ? ` · ${m.carbs_g} g carbs` : ''}</span>` +
           `${data.glucose_available ? _respChip(m.response, mealUnit) : ''}` +
-          `<button type="button" data-act="edit">Edit</button><button type="button" data-act="del">Delete</button></div>`).join('')
+          `<button type="button" data-act="edit" aria-label="Edit ${escapeHtml(_mealShort(m.description, 40))}">Edit</button>` +
+          `<button type="button" data-act="del" aria-label="Delete ${escapeHtml(_mealShort(m.description, 40))}">Delete</button></div>`).join('')
       : `<small class="journal-hint">No meals logged on ${escapeHtml(day)}.</small>`;
     list.querySelectorAll('.meal-item').forEach(row => {
       const meal = data.meals.find(m => String(m.id) === row.dataset.id);
       row.querySelector('[data-act="edit"]').addEventListener('click', () => {
         _resetMealForm();
         _mealEditId = meal.id;
+        _mealEditOriginal = meal;
         document.getElementById('meal-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        document.getElementById('meal-time').value = meal.eaten_at.slice(0, 16);
+        _setMealTime(meal.eaten_at.slice(0, 16), false);
         _fillMealForm(meal, meal.source);
         const drawer = document.getElementById('meal-details-drawer');
         if (drawer) drawer.open = true;
@@ -3123,10 +3249,28 @@ async function loadMealLog() {
         _mealStatus('Editing — save to update.');
       });
       row.querySelector('[data-act="del"]').addEventListener('click', async () => {
-        if (!confirm(`Delete "${meal.description}"?`)) return;
-        const r = await fetch(withUser(`/api/meals/${meal.id}`), { method: 'DELETE' });
-        _mealStatus(r.ok ? 'Deleted.' : 'Delete failed.');
-        loadMealLog();
+        // No confirm box: the delete is immediate and Undo puts it back.
+        if (_mealBusy) return;
+        _setMealBusy(true);
+        try {
+          const r = await fetch(withUser(`/api/meals/${meal.id}`), { method: 'DELETE' });
+          if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
+          if (_mealEditId === meal.id) _resetMealForm();
+          _mealStatus(`Deleted "${_mealShort(meal.description, 40)}".`, { kind: 'ok', action: { label: 'Undo', fn: async () => {
+            try {
+              await _postMeal(_mealBodyFrom(meal));
+              _mealStatus('Put back.', { kind: 'ok' });
+            } catch (e) {
+              _mealStatus(`Could not put it back: ${_mealFailText(e)}.`, { kind: 'error' });
+            }
+            _afterMealChange(meal.date);
+          } } });
+        } catch (e) {
+          _mealStatus(`Delete failed: ${_mealFailText(e)}.`, { kind: 'error' });
+        } finally {
+          _setMealBusy(false);
+        }
+        _afterMealChange(meal.date);
       });
     });
   } catch (e) {
@@ -3135,11 +3279,17 @@ async function loadMealLog() {
 }
 
 async function saveMeal() {
+  if (_mealBusy) return;
+  const editing = _mealEditId != null;
+  // A time nobody picked means "now" — as of this tap, not of page load.
+  if (!editing && _mealTimeAuto) _setMealTime(_localNowInput(), true);
   const eaten_at = document.getElementById('meal-time').value;
   const description = document.getElementById('meal-desc').value.trim();
-  if (!eaten_at || !description) { _mealStatus('Add a time and a description.'); return; }
+  if (!eaten_at || !description) { _mealStatus('Add a time and a description.', { kind: 'error' }); return; }
+  // A bare link is not a meal yet: read the page first, save on the next tap.
+  if (/^https?:\/\/\S+$/i.test(description) && !_mealEstimate) { estimateMealFromText(); return; }
   const body = { user: activeUser, eaten_at, description, source: _mealSource, servings: _mealServings() };
-  if (_mealEditId != null) body.id = _mealEditId;
+  if (editing) body.id = _mealEditId;
   if (_mealEstimate) body.estimate = _mealEstimate;
   for (const k of MEAL_MACROS) {
     const v = document.getElementById(`meal-${k}`).value;
@@ -3147,24 +3297,49 @@ async function saveMeal() {
   }
   const tags = document.getElementById('meal-tags').value.split(',').map(t => t.trim()).filter(Boolean);
   if (tags.length) body.tags = tags;
+  const original = _mealEditOriginal;
+  const wasAuto = _mealTimeAuto;
+  _setMealBusy(true, 'meal-save', 'Saving…');
   _mealStatus('Saving…');
   try {
-    const res = await fetch('/api/meals', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
-    _mealStatus('Saved.');
-    const keepTime = eaten_at;
+    const out = await _postMeal(body);
+    const day = eaten_at.slice(0, 10);
+    _setMealBusy(false);
     _resetMealForm();
-    document.getElementById('meal-time').value = keepTime;
-    loadMealLog();
-    loadCheckins();
-    if (_foodInit) loadFood();
-    // The meal may explain a My Day moment (a glucose rise): reload that day.
-    if (_mydayDate && _mydayDate === eaten_at.slice(0, 10)) openMyDay(_mydayDate);
+    // Backfilling a past time: keep it for the next item of the same sitting.
+    if (!wasAuto && !editing) _setMealTime(eaten_at, false);
+    const label = `"${_mealShort(description, 40)}" at ${eaten_at.slice(11, 16)}`;
+    const undo = editing
+      ? (original ? async () => {
+          try {
+            await _postMeal({ ..._mealBodyFrom(original), id: original.id });
+            _mealStatus('Edit undone.', { kind: 'ok' });
+          } catch (e) {
+            _mealStatus(`Undo failed: ${_mealFailText(e)}.`, { kind: 'error' });
+          }
+          _afterMealChange(original.date);
+          if (original.date !== day) _afterMealChange(day);
+        } : null)
+      : async () => {
+          try {
+            const r = await fetch(withUser(`/api/meals/${out.id}`), { method: 'DELETE' });
+            if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
+            // Back in the form, so a wrong time or portion is one fix away.
+            _setMealTime(eaten_at, false);
+            _fillMealForm({ ...body, tags: body.tags || '' }, body.source);
+            _mealEstimate = body.estimate || null;
+            _mealStatus('Removed — it is back in the form to fix or drop.', { kind: 'ok' });
+          } catch (e) {
+            _mealStatus(`Undo failed: ${_mealFailText(e)}.`, { kind: 'error' });
+          }
+          _afterMealChange(day);
+        };
+    _mealStatus(`${editing ? 'Updated' : 'Saved'} ${label}.`, { kind: 'ok', action: undo ? { label: 'Undo', fn: undo } : undefined });
+    _afterMealChange(day);
   } catch (e) {
-    _mealStatus(`Save failed: ${e.message}`);
+    _mealStatus(`Save failed: ${_mealFailText(e)}. Nothing was lost — try again.`, { kind: 'error' });
+  } finally {
+    _setMealBusy(false);
   }
 }
 
@@ -3225,9 +3400,12 @@ async function fetchMealSuggestions() {
 
 async function estimateMealFromText() {
   const desc = document.getElementById('meal-desc')?.value.trim() || '';
-  if (!desc) { _mealStatus('Type what you ate first.'); return; }
+  if (_mealBusy) return;
+  if (!desc) { _mealStatus('Type what you ate first.', { kind: 'error' }); return; }
   _hideMealSuggest();
-  _mealStatus(/^https?:\/\/\S+$/i.test(desc) ? 'Reading the nutrition from that page…' : 'Working out the macros from your description…');
+  const isLink = /^https?:\/\/\S+$/i.test(desc);
+  _setMealBusy(true, 'meal-text-btn', isLink ? 'Reading…' : 'Estimating…');
+  _mealStatus(isLink ? 'Reading the nutrition from that page…' : 'Working out the macros from your description…');
   try {
     const res = await fetch('/api/meals/estimate-text', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3248,7 +3426,9 @@ async function estimateMealFromText() {
       ? `Read from the page. ${est.notes || ''} Set × for how much you had, then save.`
       : `Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} Check, then save.`);
   } catch (e) {
-    _mealStatus(`Estimate failed: ${e.message}`);
+    _mealStatus(`${isLink ? 'Could not read that page' : 'Estimate failed'}: ${_mealFailText(e)}`, { kind: 'error' });
+  } finally {
+    _setMealBusy(false);
   }
 }
 
@@ -3269,20 +3449,37 @@ function _shrinkImage(file, maxSide = 1280) {
   });
 }
 
+// The last photos picked, kept so a failed estimate can be retried without
+// taking the picture again.
+let _mealLastPhotos = null;
+
 async function estimateMealPhotos(fileList) {
-  const files = Array.from(fileList || []).slice(0, 5);
+  if (_mealBusy) return;
+  const all = Array.from(fileList || []);
+  const files = all.slice(0, 5);
   if (!files.length) return;
-  const skipped = (fileList?.length || 0) - files.length;
+  _mealLastPhotos = files;
+  const skipped = all.length - files.length;
   const label = files.length === 1 ? 'photo' : `${files.length} photos`;
+  const retry = { label: 'Try again', fn: () => estimateMealPhotos(_mealLastPhotos) };
+  _setMealBusy(true, 'meal-photo-btn', 'Estimating…');
   _mealStatus(`Estimating from ${label}…${skipped > 0 ? ' (using first 5)' : ''}`);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 90000);
   try {
-    const images = await Promise.all(
-      files.map(async file => ({ image_b64: await _shrinkImage(file), media_type: 'image/jpeg' }))
-    );
+    const shrunk = await Promise.allSettled(files.map(f => _shrinkImage(f)));
+    const images = shrunk.filter(r => r.status === 'fulfilled')
+      .map(r => ({ image_b64: r.value, media_type: 'image/jpeg' }));
+    const unreadable = files.length - images.length;
+    if (!images.length) {
+      _mealStatus('That photo could not be opened here (some phones save a format browsers cannot read). ' +
+        'Take it with Camera, send a screenshot instead, or type what it was and press Get stats.', { kind: 'error' });
+      return;
+    }
     const note = document.getElementById('meal-desc').value.trim();
     const res = await fetch('/api/meals/estimate', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: activeUser, images, note }),
+      body: JSON.stringify({ user: activeUser, images, note }), signal: ctl.signal,
     });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
@@ -3292,16 +3489,31 @@ async function estimateMealPhotos(fileList) {
     const drawer = document.getElementById('meal-details-drawer');
     if (drawer) drawer.open = true;
     const items = (est.items || []).map(i => i.grams ? `${i.name} ${Math.round(i.grams)} g` : i.name).join(', ');
-    _mealStatus(`Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} Check, then save.`);
+    _mealStatus(`Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} ` +
+      `${unreadable ? `(${unreadable} photo${unreadable > 1 ? 's' : ''} could not be read.) ` : ''}Check, then save.`);
   } catch (e) {
-    _mealStatus(`Photo estimate failed: ${e.message}`);
+    _mealStatus(`Photo estimate failed: ${_mealFailText(e)}. Your ${label} ${files.length === 1 ? 'is' : 'are'} kept — ` +
+      'try again, or type what it was and press Get stats.', { kind: 'error', action: retry });
+  } finally {
+    clearTimeout(timer);
+    _setMealBusy(false);
   }
+}
+
+// The barcode row sits beside the photo buttons now, not inside the drawer.
+function _showBarcodeRow(show) {
+  const row = document.getElementById('meal-barcode-row');
+  const btn = document.getElementById('meal-barcode-open');
+  if (row) row.hidden = !show;
+  if (btn) btn.setAttribute('aria-expanded', show ? 'true' : 'false');
 }
 
 async function lookupMealBarcode() {
   const code = document.getElementById('meal-barcode').value.trim();
   const grams = Number(document.getElementById('meal-grams').value) || null;
-  if (!code) { _mealStatus('Enter or scan a barcode.'); return; }
+  if (_mealBusy) return;
+  if (!code) { _mealStatus('Enter or scan a barcode.', { kind: 'error' }); return; }
+  _setMealBusy(true, 'meal-barcode-btn', 'Looking up…');
   _mealStatus('Looking up…');
   try {
     const res = await fetch(`/api/meals/barcode/${encodeURIComponent(code)}`);
@@ -3316,9 +3528,13 @@ async function lookupMealBarcode() {
     const desc = document.getElementById('meal-desc');
     _fillMealForm({ ...scaled, description: desc.value.trim() ? `${desc.value.trim()} + ${p.name}` : p.name }, 'barcode');
     if (!grams) document.getElementById('meal-grams').value = g;
-    _mealStatus(`${p.name}: macros for ${g} g${grams ? '' : (p.serving_g ? ' (one serving)' : ' (per 100 g — set your grams)')}.`);
+    const drawer = document.getElementById('meal-details-drawer');
+    if (drawer) drawer.open = true;
+    _mealStatus(`${p.name}: macros for ${g} g${grams ? '' : (p.serving_g ? ' (one serving)' : ' (per 100 g — set your grams)')}. Check, then save.`);
   } catch (e) {
-    _mealStatus(`Barcode lookup failed: ${e.message}`);
+    _mealStatus(`Barcode lookup failed: ${_mealFailText(e)}. Type the name and press Get stats instead.`, { kind: 'error' });
+  } finally {
+    _setMealBusy(false);
   }
 }
 
@@ -3326,18 +3542,38 @@ async function scanBarcodePhoto(file) {
   try {
     const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
     const codes = await detector.detect(await createImageBitmap(file));
-    if (!codes.length) { _mealStatus('No barcode found in that photo.'); return; }
+    if (!codes.length) {
+      _mealStatus('No barcode found in that photo — hold it flat and fill the frame, or type the number.', { kind: 'error' });
+      document.getElementById('meal-barcode')?.focus();
+      return;
+    }
     document.getElementById('meal-barcode').value = codes[0].rawValue;
     lookupMealBarcode();
   } catch (e) {
-    _mealStatus(`Barcode scan failed: ${e.message}`);
+    _mealStatus(`Barcode scan failed: ${_mealFailText(e)}. Type the number under the bars instead.`, { kind: 'error' });
   }
 }
 
 (function initMealForm() {
   if (!document.getElementById('meal-form')) return;
-  document.getElementById('meal-time').value = _localNowInput();
-  document.getElementById('meal-time').addEventListener('change', loadMealLog);
+  const timeBox = document.getElementById('meal-time');
+  timeBox.value = _localNowInput();
+  timeBox.addEventListener('change', () => {
+    // Picked by hand: stop following the clock.
+    _mealTimeAuto = false; _mealTimeSetAt = Date.now(); _markTimeChip(null);
+    loadMealLog();
+  });
+  document.querySelectorAll('#meal-time-chips .meal-time-chip').forEach(btn => btn.addEventListener('click', () => {
+    const ago = Number(btn.dataset.ago) || 0;
+    _setMealTime(_localInput(new Date(Date.now() - ago * 60000)), ago === 0, ago);
+  }));
+  // Keep "now" honest while the page sits open, and when it comes back.
+  setInterval(_refreshMealTime, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) _refreshMealTime(); });
+  window.addEventListener('focus', _refreshMealTime);
+  document.getElementById('journal-subtabs')?.addEventListener('click', _refreshMealTime);
+  document.getElementById('meal-servings-minus')?.addEventListener('click', () => _stepServings(-1));
+  document.getElementById('meal-servings-plus')?.addEventListener('click', () => _stepServings(1));
   document.getElementById('meal-save').addEventListener('click', saveMeal);
   document.getElementById('meal-cancel').addEventListener('click', () => { _resetMealForm(); _mealStatus(''); });
   const camPhoto = document.getElementById('meal-photo-camera');
@@ -3365,7 +3601,23 @@ async function scanBarcodePhoto(file) {
     if (!e.target.closest('#meal-suggest') && e.target !== desc) _hideMealSuggest();
   });
   document.getElementById('meal-barcode-btn').addEventListener('click', lookupMealBarcode);
-  if ('BarcodeDetector' in window) {
+  for (const id of ['meal-barcode', 'meal-grams']) {
+    document.getElementById(id)?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); lookupMealBarcode(); }
+    });
+  }
+  const canScan = 'BarcodeDetector' in window;
+  document.getElementById('meal-barcode-open')?.addEventListener('click', () => {
+    const row = document.getElementById('meal-barcode-row');
+    const opening = row.hidden;
+    _showBarcodeRow(opening);
+    if (!opening) return;
+    // Phones that can read a barcode go straight to the camera; the number
+    // box stays underneath for when the scan misses.
+    if (canScan) document.getElementById('meal-barcode-photo').click();
+    else document.getElementById('meal-barcode').focus();
+  });
+  if (canScan) {
     const scan = document.getElementById('meal-barcode-scan');
     const bphoto = document.getElementById('meal-barcode-photo');
     scan.hidden = false;
@@ -8080,6 +8332,17 @@ function initFoodTab() {
   el.addEventListener('change', loadFood);
   document.getElementById('food-prev')?.addEventListener('click', () => _foodShiftDate(-1));
   document.getElementById('food-next')?.addEventListener('click', () => _foodShiftDate(1));
+  // Straight from the day's totals to the form. Looking at an earlier day
+  // means backfilling it, so the form opens on that day rather than on now.
+  document.getElementById('food-log-btn')?.addEventListener('click', () => {
+    setJournalSubtab('experiment');
+    const day = el.value;
+    if (day && day !== journalToday()) { _resetMealForm(); _setMealTime(`${day}T12:00`, false); }
+    else _refreshMealTime();
+    const desc = document.getElementById('meal-desc');
+    document.getElementById('meal-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    desc?.focus({ preventScroll: true });
+  });
   _foodInit = true;
 }
 
@@ -8114,7 +8377,7 @@ function renderFood(data) {
       <span class="food-kcal-of">/ ${Math.round(kcalT.value).toLocaleString()} kcal</span>
       <span class="food-bar-foot ${kst}">${_foodRemaining('target', kcal, kcalT.value, 'kcal')}</span></div>
     <div class="food-track food-track-lg" title="${_esc(kcalT.source)}"><div class="food-fill ${kst}" style="width:${kFill}%"></div><div class="food-mark" style="left:${kMark}%"></div></div>`
-    : `<span class="journal-hint">No meals logged for this day yet — log one under 🧪 Glucose Experiment → Log a Meal.</span>`;
+    : `<span class="journal-hint">No meals logged for this day yet — tap ＋ Log food.</span>`;
   document.getElementById('food-bars').innerHTML = meals.length
     ? FOOD_BARS.filter(([k]) => t[k]).map(([k, label]) => _foodBar(label, tot[k] || 0, t[k])).join('') : '';
 
@@ -8507,8 +8770,7 @@ function _mydayLogMeal(i) {
   if (!m?.meal_at) return;
   setJournalSubtab('experiment');  // the meal form lives in that panel
   _resetMealForm();
-  const when = document.getElementById('meal-time');
-  if (when) when.value = m.meal_at;
+  _setMealTime(m.meal_at, false);
   loadMealLog();
   const form = document.getElementById('meal-form');
   form?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -8597,3 +8859,44 @@ function _mydayMarkSelected() {
   document.querySelectorAll('#myday-cal-grid .cal-cell').forEach(c =>
     c.classList.toggle('selected', c.dataset.date === _mydayDate));
 }
+
+// ---------------------------------------------------------------------------
+// A tab left open keeps running the code it loaded with, so an update on the
+// server stayed invisible until a manual refresh. Compare the asset hashes in
+// a fresh copy of the page with the ones this page loaded, and offer a reload.
+// ---------------------------------------------------------------------------
+(function watchForNewVersion() {
+  const REF = /static\/[\w./-]+\?v=\w+/g;
+  const sig = refs => [...new Set(refs)].sort().join('|');
+  const mine = sig([...document.querySelectorAll('script[src],link[href]')]
+    .map(e => ((e.getAttribute('src') || e.getAttribute('href') || '').match(REF) || [])[0])
+    .filter(Boolean));
+  if (!mine) return;
+  let lastCheck = Date.now();
+  let shown = false;
+  async function check() {
+    if (shown || document.hidden || Date.now() - lastCheck < 2 * 60 * 1000) return;
+    lastCheck = Date.now();
+    try {
+      const res = await fetch('/', { cache: 'no-store' });
+      if (!res.ok) return;
+      const theirs = sig((await res.text()).match(REF) || []);
+      if (!theirs || theirs === mine) return;
+      shown = true;
+      const bar = document.createElement('div');
+      bar.className = 'update-banner';
+      bar.setAttribute('role', 'status');
+      const text = document.createElement('span');
+      text.textContent = 'The dashboard has been updated.';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Reload';
+      btn.addEventListener('click', () => location.reload());
+      bar.append(text, btn);
+      document.body.appendChild(bar);
+    } catch (e) { /* offline: try again next time */ }
+  }
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  setInterval(check, 10 * 60 * 1000);
+})();
