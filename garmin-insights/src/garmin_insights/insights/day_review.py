@@ -985,6 +985,14 @@ def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
             big = max(rises, key=lambda g: g["rise"])
             meal = next((m for m in data["meals"] if m["id"] == big.get("meal_id")), None)
             after = _short(meal["description"], 36) if meal else ""
+            if meal:
+                # Name the whole sitting, not just its first row.
+                t_meal = pd.Timestamp(meal["eaten_at"])
+                others = sum(
+                    1 for m in data["meals"] if m["id"] != meal["id"]
+                    and abs((pd.Timestamp(m["eaten_at"]) - t_meal).total_seconds()) <= 30 * 60)
+                if others:
+                    after += f" + {others} more"
             say("glucose_rise", f"Biggest rise +{big['rise']:.1f} at {_hm(big['start'])}"
                 + (f" after {after}" if after else "") + ".",
                 rise=f"{big['rise']:.1f}", time=_hm(big["start"]), after=after)

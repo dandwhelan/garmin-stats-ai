@@ -855,3 +855,113 @@ def test_post_meal_steps_absent_without_step_data(tmp_path):
     _meal(db, datetime(2026, 11, 3, 12, 0), "Lunch")
     m = meals.analyse(db, "2026-11-03", "2026-11-03")["meals"][0]
     assert "steps_after" not in m and "walked_after" not in m
+
+
+# ---------------------------------------------------------------------------
+# Eating occasions: rows logged together are one sitting, not an overlap
+# ---------------------------------------------------------------------------
+def test_rows_logged_together_share_one_clean_response(tmp_path):
+    db = str(tmp_path / "occ.db")
+    _seed_curve(db, START, days=4, meal_hours=(8,))
+    for d in (2, 3):
+        _meal(db, datetime(2026, 11, d, 8, 0), "Yogurt and granola", carbs_g=40, kcal=300)
+        _meal(db, datetime(2026, 11, d, 8, 0), "Latte", carbs_g=8, kcal=120)
+    out = meals.analyse(db, "2026-11-02", "2026-11-03")
+    assert len(out["meals"]) == 4 and len(out["occasions"]) == 2
+    occ = out["occasions"][0]
+    assert occ["description"] == "Yogurt and granola + Latte"
+    assert occ["carbs_g"] == 48 and occ["kcal"] == 420
+    assert "overlap" not in occ["response"]["flags"]
+    # every row shows the shared response and says it was part of a sitting
+    assert all(m["response"]["rise_mmol"] == occ["response"]["rise_mmol"] for m in out["meals"][:2])
+    assert out["meals"][1]["occasion"]["items"] == 2
+    # the repeat is recognised as one food eaten twice
+    assert [(f["description"], f["servings"]) for f in out["foods"]] == [("Yogurt and granola + Latte", 2)]
+
+
+def test_same_item_logged_three_times_is_one_occasion(tmp_path):
+    db = str(tmp_path / "occ3.db")
+    _seed_curve(db, START, days=3, meal_hours=(19,))
+    for _ in range(3):
+        _meal(db, datetime(2026, 11, 2, 19, 0), "Taco", carbs_g=11.5)
+    out = meals.analyse(db, "2026-11-02", "2026-11-02")
+    (occ,) = out["occasions"]
+    assert occ["description"] == "Taco ×3" and occ["carbs_g"] == 34.5
+    assert occ["response"]["flags"] == []
+
+
+def test_a_missing_macro_leaves_the_sitting_total_unknown(tmp_path):
+    db = str(tmp_path / "occm.db")
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Soup", carbs_g=20)
+    _meal(db, datetime(2026, 11, 2, 12, 10), "Roll")
+    (occ,) = meals.analyse(db, "2026-11-02", "2026-11-02")["occasions"]
+    assert "carbs_g" not in occ and len(occ["items"]) == 2
+
+
+def test_editing_a_meal_keeps_its_photo_estimate(tmp_path):
+    db = str(tmp_path / "est.db")
+    mid = meals.save_meal(db, {"eaten_at": "2026-11-02T12:00", "description": "Curry", "carbs_g": 60,
+                               "source": "photo", "estimate": {"items": [{"name": "rice"}]}})
+    meals.save_meal(db, {"eaten_at": "2026-11-02T12:00", "description": "Curry", "carbs_g": 30,
+                         "servings": 0.5, "source": "photo"}, meal_id=mid)
+    row = sqlite3.connect(db).execute("SELECT carbs_g, estimate_json FROM meals WHERE id=?", (mid,)).fetchone()
+    assert row[0] == 30 and json.loads(row[1]) == {"items": [{"name": "rice"}]}
+
+
+def test_staples_and_suggestions_know_the_portion(tmp_path):
+    db = str(tmp_path / "srv.db")
+    now = datetime.now().replace(microsecond=0)
+    _meal(db, now - timedelta(days=2), "Sourdough with butter", carbs_g=50, servings=1)
+    _meal(db, now - timedelta(days=1), "Sourdough with butter", carbs_g=25, servings=0.5)
+    (staple,) = meals.recent_staples(db)
+    assert staple["carbs_g"] == 25 and staple["servings"] == 0.5
+    (sug,) = meals.suggest_meals(db, "sourdough")
+    assert sug["carbs_g"] == 50 and sug["servings"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Nutrition from a pasted link
+# ---------------------------------------------------------------------------
+_PRODUCT_PAGE = """<html><head><title>Oat Bar 40g | Shop</title>
+<script>var tracking = {"calories": "not this"};</script>
+<script type="application/ld+json">{"@type":"Product","name":"Oat Bar",
+ "nutrition":{"@type":"NutritionInformation","calories":"180 kcal","carbohydrateContent":"22 g"}}</script>
+</head><body><nav>Home Offers</nav><h1>Oat Bar</h1>
+<table><tr><th>Typical values</th><th>Per 100g</th><th>Per bar</th></tr>
+<tr><td>Energy</td><td>450 kcal</td><td>180 kcal</td></tr>
+<tr><td>Carbohydrate</td><td>55 g</td><td>22 g</td></tr>
+<tr><td>of which sugars</td><td>20 g</td><td>8 g</td></tr></table></body></html>"""
+
+
+def test_link_detection():
+    assert meals.looks_like_url(" https://example.com/p/123?x=1 ")
+    assert not meals.looks_like_url("toast from https://example.com")
+    assert not meals.looks_like_url("2 eggs on toast")
+
+
+def test_page_nutrition_keeps_the_table_and_structured_data():
+    text = meals.extract_page_nutrition(_PRODUCT_PAGE)
+    assert "Oat Bar 40g" in text and "carbohydrateContent" in text
+    assert "Per bar" in text and "22 g" in text
+    assert "tracking" not in text  # ordinary scripts are dropped
+
+
+def test_page_without_nutrition_says_so():
+    with pytest.raises(ValueError, match="screenshot"):
+        meals.extract_page_nutrition("<html><title>Blog</title><body>Nothing here</body></html>")
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8123/", "http://192.168.1.1/", "ftp://example.com/x",
+                                 "http://localhost/"])
+def test_links_to_private_addresses_are_refused(url):
+    with pytest.raises(ValueError):
+        meals.page_nutrition_text(url)
+
+
+def test_page_prompt_replaces_the_description_prompt():
+    client = _FakeClient({"description": "Oat bar", "carbs_g": 22, "protein_g": 3, "fat_g": 7,
+                          "kcal": 180, "confidence": "high"})
+    est = meals.estimate_from_text(client, "m", "https://example.com/p", prompt=meals.page_estimate_prompt("Page text: 22 g"))
+    assert est["carbs_g"] == 22
+    sent = client.messages.calls[-1]["messages"][0]["content"]
+    assert "Page text: 22 g" in sent and "do not" in sent

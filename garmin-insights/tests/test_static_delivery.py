@@ -49,7 +49,11 @@ def _insert(db_path, when, mg_dl):
 
 def test_flagged_cache_sees_new_and_corrected_readings(tmp_path):
     db = str(tmp_path / "g.db")
-    base = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(days=3)
+    # Anchored to 08:00 local three days ago: the five hours of readings (and
+    # the one added at +301 min) must all fall on one local day. Starting from
+    # "now" made this fail whenever the suite ran in the evening.
+    base = (datetime.now().astimezone().replace(hour=8, minute=0, second=0, microsecond=0)
+            - timedelta(days=3)).astimezone(timezone.utc)
     for i in range(60):
         _insert(db, base + timedelta(minutes=5 * i), 100)
     day = (base + timedelta(hours=2)).astimezone().strftime("%Y-%m-%d")

@@ -759,7 +759,7 @@ class InsightScanner:
 
         # 5. Post-meal dip pattern (>= 2 clean meals with dip_mmol >= 0.6)
         dip_meals = []
-        for m in m_analysis.get("meals") or []:
+        for m in m_analysis.get("occasions") or m_analysis.get("meals") or []:
             resp = m.get("response")
             if not isinstance(resp, dict):
                 continue

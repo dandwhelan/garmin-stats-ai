@@ -606,9 +606,13 @@ class QueryToolHandler:
             return json.dumps({"error": f"meal analysis failed: {e}"})
         if not result["meals"]:
             return json.dumps({"message": "No meals logged in this range."})
+        # One entry per sitting (rows logged together share one glucose response).
+        result["meals"] = result.pop("occasions", None) or result["meals"]
         for m in result["meals"]:
-            for k in ("id", "date", "source", "created_at"):
+            for k in ("id", "date", "source", "created_at", "occasion"):
                 m.pop(k, None)
+            for it in m.get("items") or []:
+                it.pop("id", None)
         result = glucose.convert_meals_payload(result, self._glucose_units)
         return json.dumps(_round_floats(result), default=str)
 

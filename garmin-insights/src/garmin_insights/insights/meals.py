@@ -81,6 +81,12 @@ RELIABLE_SERVINGS = 3
 #              contains part of the rise and the rise is understated
 CONFOUNDING_FLAGS = frozenset({"overlap", "exercise", "late_log"})
 
+# Rows logged within this many minutes of the first one are one sitting
+# (yogurt + latte, or soup + roll + apple): the glucose curve cannot tell them
+# apart, so they get ONE response for the combined plate instead of each row
+# flagging the others as "overlap" and all of them being thrown away.
+_OCCASION_MIN = 30
+
 # Post-meal walking from Garmin's 15-min step buckets (no recorded activity
 # needed). Buffey 2022: even short light walks after eating blunt the rise;
 # ~1000 steps in the hour after a meal is roughly a 10-minute walk.
@@ -190,7 +196,10 @@ def save_meal(db_path: str, meal: dict[str, Any], meal_id: int | None = None) ->
             return int(cur.lastrowid)
         cur = conn.execute(
             "UPDATE meals SET eaten_at=?, date=?, description=?, carbs_g=?, sugar_g=?, protein_g=?, "
-            "fat_g=?, fibre_g=?, kcal=?, tags=?, servings=?, source=?, estimate_json=? WHERE id=?",
+            # An edit that sends no estimate (fixing a portion or a macro) keeps the
+            # photo breakdown the row already has.
+            "fat_g=?, fibre_g=?, kcal=?, tags=?, servings=?, source=?, "
+            "estimate_json=COALESCE(?, estimate_json) WHERE id=?",
             (*values, meal_id),
         )
         conn.commit()
@@ -293,8 +302,10 @@ def recent_staples(db_path: str, limit: int = 10, days: int = 365) -> list[dict[
     finally:
         conn.close()
     return [
+        # ``servings`` goes with the macros: they are the total for that many,
+        # and the form needs both to work out one portion.
         {k: r[k] for k in ("description", *MACRO_FIELDS, "tags", "n") if r[k] is not None}
-        | {"short": display_name(r["description"])}
+        | {"short": display_name(r["description"]), "servings": r["servings"] or 1}
         for r in rows
     ]
 
@@ -355,7 +366,7 @@ def suggest_meals(db_path: str, query: str, limit: int = _SUGGEST_LIMIT,
     conn = _conn(db_path)
     try:
         rows = conn.execute(
-            "SELECT description, eaten_at, tags, "
+            "SELECT description, eaten_at, tags, servings, "
             + ", ".join(MACRO_FIELDS)
             + " FROM meals WHERE date >= ? ORDER BY eaten_at DESC",
             (since,),
@@ -375,14 +386,19 @@ def suggest_meals(db_path: str, query: str, limit: int = _SUGGEST_LIMIT,
             "_macros": {f: [] for f in MACRO_FIELDS},
         })
         g["n"] += 1
+        # Stored macros are the total for ``servings`` portions: compare like
+        # with like, so a half portion does not drag the median down.
+        per = float(r["servings"] or 1) or 1.0
         for f in MACRO_FIELDS:
             if r[f] is not None:
-                g["_macros"][f].append(float(r[f]))
+                g["_macros"][f].append(float(r[f]) / per)
 
     out = []
     for g in groups.values():
         macros = {f: _median(v) for f, v in g.pop("_macros").items()}
+        macros = {f: (None if v is None else round(v, 1)) for f, v in macros.items()}
         entry = {k: v for k, v in g.items() if v is not None}
+        entry["servings"] = 1
         entry |= {f: v for f, v in macros.items() if v is not None}
         entry["source"] = "history"
         entry["short"] = display_name(entry["description"])
@@ -491,6 +507,14 @@ _ESTIMATE_PROMPT = (
     "Prefer typical UK portions when unsure and say what you were unsure of. "
     "Name the meal in 2-6 words, as it would read in a list ('Street taco with "
     "salsa'); put the full description in 'detail' and the items in 'items'."
+    "\n\nIf an image is a nutrition label, a nutrition table or a screenshot of "
+    "one (a packet, a website or an app) rather than food, do NOT estimate: "
+    "read the printed values exactly. Use the per-serving / per-pack column "
+    "when there is one, otherwise the per-100 g column, and scale to the "
+    "amount the user says they ate if they give one. Name the product if it "
+    "is shown, set confidence to 'high' when the figures are legible, and say "
+    "in 'notes' which basis the numbers are for, e.g. 'Read from the label: "
+    "per 30 g serving'."
 )
 
 _ESTIMATE_MULTI_NOTE = (
@@ -671,7 +695,121 @@ def _text_estimate_prompt(description: str) -> str:
     return f"{_TEXT_ESTIMATE_PROMPT}\n\nThe meal: {text}"
 
 
-def estimate_from_text(client: Any, model: str, description: str) -> dict[str, Any]:
+# ---------------------------------------------------------------------------
+# Nutrition from a web link (product or recipe page)
+# ---------------------------------------------------------------------------
+_PAGE_MAX_BYTES = 2_000_000
+_PAGE_TEXT_CHARS = 6000
+_PAGE_REDIRECTS = 4
+_PAGE_UA = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+_NUTRITION_WORDS = re.compile(
+    r"carbohydrate|\bcarbs\b|\bkcal\b|calories|of which sugars|nutrition", re.I)
+_URL_RE = re.compile(r"^https?://\S+$", re.I)
+
+_PAGE_ESTIMATE_PROMPT = (
+    "Below is text taken from a product or recipe web page. Fill in a food-log "
+    "entry from the nutrition information it STATES - read the figures, do not "
+    "estimate them. Use the per-serving / per-portion / per-pack values when "
+    "the page gives them, otherwise per 100 g (or per 100 ml). Name the product "
+    "or dish in 2-6 words. In 'notes' say which basis the numbers are for, "
+    "e.g. 'From the page: per 150 g pot'. Set confidence to 'high' when the "
+    "page states the figures, and 'low' (with your best estimate) when it "
+    "does not state them at all."
+)
+
+
+def looks_like_url(text: str) -> bool:
+    return bool(_URL_RE.match(str(text or "").strip()))
+
+
+def _check_public_host(url: str) -> None:
+    """Refuse anything but http(s) to a public address. The fetch runs on the
+    home network, so a link must not be able to reach the router, Home
+    Assistant or this machine."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("that is not a web link")
+    try:
+        infos = socket.getaddrinfo(parts.hostname, parts.port or None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        raise ValueError("could not find that website") from None
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0]).is_global:
+            raise ValueError("that link points at a private address")
+
+
+def _html_to_text(html: str) -> str:
+    import html as _html
+    text = re.sub(r"(?is)<(script|style|noscript|svg|template)\b.*?</\1>", " ", html)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    return " ".join(_html.unescape(text).split())
+
+
+def extract_page_nutrition(html: str) -> str:
+    """The parts of a page that carry its nutrition: the title, any
+    schema.org blocks that mention nutrition, and the visible text around the
+    nutrition table. Raises ``ValueError`` when the page has none."""
+    title = re.search(r"(?is)<title[^>]*>(.*?)</title>", html)
+    parts = [f"Page title: {_html_to_text(title.group(1))[:200]}"] if title else []
+    for block in re.findall(r'(?is)<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html):
+        if re.search(r"nutrition|calories", block, re.I):
+            parts.append("Structured data: " + " ".join(block.split())[:2500])
+    text = _html_to_text(html)
+    hits = [m.start() for m in _NUTRITION_WORDS.finditer(text)]
+    if hits:
+        # The densest stretch of nutrition words is the table itself.
+        best = max(hits, key=lambda h: sum(1 for x in hits if h <= x < h + 1500))
+        parts.append("Page text: " + text[max(0, best - 600): best + 2400])
+    if len(parts) <= (1 if title else 0):
+        raise ValueError(
+            "no nutrition information found on that page (some shops only show it "
+            "to a real browser) - send a screenshot of the nutrition table instead")
+    return "\n\n".join(parts)[:_PAGE_TEXT_CHARS]
+
+
+def page_nutrition_text(url: str, timeout: float = 12) -> str:
+    """Fetch a product / recipe page and return its nutrition text."""
+    from urllib.parse import urljoin
+
+    url = str(url or "").strip()
+    for _ in range(_PAGE_REDIRECTS + 1):
+        _check_public_host(url)
+        try:
+            r = requests.get(url, timeout=timeout, stream=True, allow_redirects=False,
+                             headers={"User-Agent": _PAGE_UA, "Accept": "text/html,*/*;q=0.5",
+                                      "Accept-Language": "en-GB,en;q=0.8"})
+        except requests.RequestException:
+            raise ValueError("could not reach that website") from None
+        if r.is_redirect and r.headers.get("Location"):
+            url = urljoin(url, r.headers["Location"])
+            r.close()
+            continue
+        break
+    else:
+        raise ValueError("that link redirects too many times")
+    try:
+        if not r.ok:
+            raise ValueError(
+                f"the website refused the request (HTTP {r.status_code}) - "
+                "send a screenshot of the nutrition table instead")
+        if "html" not in r.headers.get("Content-Type", "html").lower():
+            raise ValueError("that link is not a web page")
+        raw = r.raw.read(_PAGE_MAX_BYTES + 1, decode_content=True)
+    finally:
+        r.close()
+    return extract_page_nutrition(raw[:_PAGE_MAX_BYTES].decode(r.encoding or "utf-8", errors="replace"))
+
+
+def page_estimate_prompt(page_text: str) -> str:
+    return f"{_PAGE_ESTIMATE_PROMPT}\n\n{page_text}"
+
+
+def estimate_from_text(client: Any, model: str, description: str,
+                       prompt: str | None = None) -> dict[str, Any]:
     """Structured macro estimate from a typed description (Claude, no image).
 
     The same tool schema the photo path uses, so the browser fills the form
@@ -683,7 +821,7 @@ def estimate_from_text(client: Any, model: str, description: str) -> dict[str, A
         max_tokens=1200,
         tools=[_ESTIMATE_TOOL],
         tool_choice={"type": "tool", "name": _ESTIMATE_TOOL["name"]},
-        messages=[{"role": "user", "content": _text_estimate_prompt(description)}],
+        messages=[{"role": "user", "content": prompt or _text_estimate_prompt(description)}],
     )
     for block in response.content:
         if getattr(block, "type", None) == "tool_use":
@@ -692,12 +830,12 @@ def estimate_from_text(client: Any, model: str, description: str) -> dict[str, A
 
 
 def estimate_from_text_gemini(api_key: str, model: str, description: str,
-                              timeout: float = 30) -> dict[str, Any]:
+                              timeout: float = 30, prompt: str | None = None) -> dict[str, Any]:
     """Structured macro estimate from a typed description (Gemini REST)."""
     if not (api_key or "").strip():
         raise ValueError("GEMINI_API_KEY is not set")
     payload = {
-        "contents": [{"role": "user", "parts": [{"text": _text_estimate_prompt(description)}]}],
+        "contents": [{"role": "user", "parts": [{"text": prompt or _text_estimate_prompt(description)}]}],
         "generationConfig": {
             "responseMimeType": "application/json",
             "responseSchema": _GEMINI_ESTIMATE_SCHEMA,
@@ -933,6 +1071,48 @@ def _spearman_r_p(
     return (None if np.isnan(r_f) else r_f), None, n
 
 
+def _group_occasions(times: Sequence[pd.Timestamp]) -> list[list[int]]:
+    """Indices of time-ordered meal rows grouped into sittings: a row joins
+    the current sitting while it is within ``_OCCASION_MIN`` of its first row."""
+    groups: list[list[int]] = []
+    for i, t in enumerate(times):
+        if groups and (t - times[groups[-1][0]]).total_seconds() / 60 <= _OCCASION_MIN:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+    return groups
+
+
+def _occasion(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """One analysable meal for a sitting. A single row is returned as-is; several
+    rows become a copy of the first with the names joined and the macros summed
+    (a macro is left out when any row lacks it, so a total is never understated)."""
+    if len(rows) == 1:
+        return rows[0]
+    occ = dict(rows[0])
+    counts: dict[str, int] = {}
+    for r in rows:
+        d = str(r.get("description") or "").strip()
+        counts[d] = counts.get(d, 0) + 1
+    occ["description"] = " + ".join(d if n == 1 else f"{d} ×{n}" for d, n in counts.items())
+    for f in MACRO_FIELDS:
+        vals = [r.get(f) for r in rows]
+        if any(v is None for v in vals):
+            occ.pop(f, None)
+        else:
+            occ[f] = round(float(sum(vals)), 1)
+    tags: list[str] = []
+    for r in rows:
+        tags += [t for t in r.get("tags") or [] if t not in tags]
+    occ["tags"] = tags
+    occ["servings"] = 1
+    occ["items"] = [
+        {k: r[k] for k in ("id", "eaten_at", "description", "carbs_g", "kcal", "servings") if k in r}
+        for r in rows
+    ]
+    return occ
+
+
 def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
     """Meals in [start, end] with their glucose responses, food summaries and unlogged rises."""
     meals = get_meals(db_path, start, end)
@@ -978,19 +1158,32 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
                     post_c[opt] = c[opt]
             m["post_meal_checkin"] = post_c
 
+    # One response per sitting, measured from its first row. Only rows of
+    # OTHER sittings can overlap it.
+    occasions: list[dict[str, Any]] = []
+    for members in _group_occasions(times):
+        rows = [meals[k] for k in members]
+        occ = _occasion(rows)
+        occasions.append(occ)
+        if len(rows) > 1:
+            for r in rows:
+                r["occasion"] = {"id": rows[0].get("id"), "items": len(rows),
+                                 "description": occ["description"]}
         if not has_glucose:
             continue
+        t0 = times[members[0]]
+        inside = set(members)
         resp = meal_response(curve, t0, interval)
         if resp is None:
             continue
         flags = []
-        if any(abs((t - t0).total_seconds()) / 60 < _PEAK_WINDOW_MIN and j != i
+        if any(abs((t - t0).total_seconds()) / 60 < _PEAK_WINDOW_MIN and j not in inside
                for j, t in enumerate(times)):
             flags.append("overlap")
         # A later meal/snack 2–4 h after eating lands in the dip window and
         # lifts (or masks) the dip; the rise is still valid, the dip is not.
         if "dip_mmol" in resp and any(
-            j != i and _PEAK_WINDOW_MIN <= (t - t0).total_seconds() / 60 <= _DIP_WINDOW[1]
+            j not in inside and _PEAK_WINDOW_MIN <= (t - t0).total_seconds() / 60 <= _DIP_WINDOW[1]
             for j, t in enumerate(times)
         ):
             resp.pop("dip_mmol", None)
@@ -1004,17 +1197,24 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
         if resp.pop("late_log", False):
             flags.append("late_log")
         resp["flags"] = flags
-        m["response"] = resp
+        occ["response"] = resp
+        # Each row of the sitting shows the shared response in the meal log.
+        for r in rows:
+            if r is not occ:
+                r["response"] = dict(resp, flags=list(flags))
 
+    # ``meals`` are the rows as logged (for the log and editing); ``occasions``
+    # are the unit of analysis — use them for anything that compares responses.
     return {
         "start": start,
         "end": end,
         "glucose_available": has_glucose,
         "meals": meals,
-        "foods": food_summary(meals),
+        "occasions": occasions,
+        "foods": food_summary(occasions),
         "unlogged_rises": unlogged_rises(curve, times, activities, start, end) if has_glucose else [],
-        "sluggishness": sluggishness_analysis(meals),
-        "time_of_day": time_of_day_summary(meals),
+        "sluggishness": sluggishness_analysis(occasions),
+        "time_of_day": time_of_day_summary(occasions),
     }
 
 
