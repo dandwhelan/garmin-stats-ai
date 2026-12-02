@@ -2569,7 +2569,26 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-staples-strip .meal-chip small { margin-left: 0; }
 /* Suggestions from your own meal history, under the "What" field. */
 .meal-servings-label { flex: 0 0 auto; }
-.meal-servings-label input { width: 62px; }
+.meal-stepper { display: inline-flex; align-items: stretch; }
+.meal-stepper input { width: 58px; text-align: center; border-radius: 0; border-left: none; border-right: none; -moz-appearance: textfield; appearance: textfield; }
+.meal-stepper input::-webkit-outer-spin-button, .meal-stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.meal-step-btn { min-width: 40px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); font: inherit; font-size: 1.1rem; line-height: 1; cursor: pointer; }
+.meal-step-btn:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.meal-step-btn:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.meal-step-btn:hover { border-color: var(--accent); }
+.meal-time-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; flex: 1 0 100%; order: 5; }
+.meal-time-chip { border: 1px solid var(--border); background: var(--surface2); color: var(--muted); border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 0.78rem; cursor: pointer; }
+.meal-time-chip:hover { border-color: var(--accent); }
+.meal-time-chip.active { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.meal-form > .journal-actions { flex-wrap: wrap; }
+.meal-barcode-row { flex-wrap: wrap; margin: 0 0 10px; }
+.meal-status.error { color: var(--red); }
+.meal-status.ok { color: var(--text); }
+.meal-status-action { margin-left: 6px; padding: 6px 12px; min-height: 34px; border: 1px solid var(--accent); border-radius: 999px; background: none; color: var(--text); font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; }
+.meal-form button:disabled { opacity: 0.55; cursor: progress; }
+.food-log-btn { margin: 4px 0 12px; }
+.update-banner { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 1000; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 24px); padding: 10px 14px; border: 1px solid var(--accent); border-radius: 999px; background: var(--surface); color: var(--text); font-size: 0.85rem; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); }
+.update-banner button { padding: 6px 14px; min-height: 36px; border: none; border-radius: 999px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
 .meal-suggest { flex: 1 0 100%; display: grid; gap: 4px; margin: 2px 0 4px; }
 .meal-suggest-row { display: grid; gap: 1px; text-align: left; width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); color: var(--text); font: inherit; cursor: pointer; }
 .meal-suggest-row:hover { border-color: var(--accent); }
@@ -2584,7 +2603,8 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 0.85rem; }
 .meal-item .meal-when { color: var(--muted); font-variant-numeric: tabular-nums; }
 .meal-item .meal-name { flex: 1 1 160px; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.meal-item button { border: none; background: none; color: var(--muted); cursor: pointer; font-size: 0.8rem; }
+.meal-item button { border: 1px solid var(--border); border-radius: 999px; background: none; color: var(--muted); cursor: pointer; font-size: 0.8rem; padding: 6px 12px; min-height: 34px; }
+.meal-item button:hover { border-color: var(--accent); color: var(--text); }
 .resp-chip { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: var(--surface2); color: var(--muted); }
 .resp-chip.good { background: var(--good-soft); color: var(--green); }
 .resp-chip.warn { background: var(--warn-soft); color: var(--yellow); }
@@ -2858,6 +2878,19 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   .meal-row label, .meal-row .meal-desc { width: 100%; flex: none; }
   .glucose-import .journal-actions { flex-wrap: wrap; }
   .meal-row input { width: 100%; }
+  /* Thumb-sized targets: the chips and row buttons were 26–30 px tall. */
+  .meal-chip, .meal-time-chip { min-height: 40px; padding: 8px 14px; font-size: 0.84rem; }
+  .meal-item button, .meal-status-action { min-height: 44px; padding: 8px 14px; }
+  .meal-stepper { width: 100%; }
+  .meal-stepper input { flex: 1 1 auto; width: auto; }
+  .meal-step-btn { min-width: 56px; min-height: 44px; }
+  .meal-time-chips { order: 0; flex: none; }
+  .meal-suggest-row { padding: 10px 12px; }
+  .meal-quick-toggle { min-height: 36px; }
+  .meal-barcode-row .meal-small { flex: 1 1 120px; width: auto; min-height: 44px; }
+  .meal-drawer > summary { min-height: 36px; }
+  .food-log-btn { width: 100%; }
+  .journal-actions .meal-status { flex: 1 1 100%; }
 }
 
 /* ---- Chat drawer on phones (kept last so it wins over the base chat rules) ---- */

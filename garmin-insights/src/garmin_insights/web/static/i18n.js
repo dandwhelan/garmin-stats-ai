@@ -119,7 +119,7 @@
     'Chart type': '图表类型', 'Line': '折线图', 'Bar': '柱状图', 'Build chart': '生成图表', 'Clear selection': '清除选择',
     'No chart yet — pick at least one metric and click Build.': '还没有图表 — 至少选择一个指标并点击生成。',
     // Journal sub-tabs
-    'Journal sections': '日志分区', '📝 Daily Note': '📝 每日笔记', '🧪 Glucose Experiment': '🧪 血糖实验',
+    'Journal sections': '日志分区', '📝 Daily Note': '📝 每日笔记', '🍽️ Log food': '🍽️ 记录饮食',
     '🩸 Glucose': '🩸 血糖', '⚖️ Weigh-in': '⚖️ 称重',
     // Daily note
     'Daily Note': '每日笔记',
@@ -189,14 +189,17 @@
     'Plant points': '植物分', 'Previous day': '前一天', 'Next day': '后一天',
     '✓ reached': '✓ 已达到', '✓ on target': '✓ 已达标', '✓ goal reached': '✓ 已达成目标',
     "No plants found in this week's meals yet.": '本周的餐食中尚未发现植物。',
-    'No meals logged for this day yet — log one under 🧪 Glucose Experiment → Log a Meal.':
-      '这一天还没有记录餐食 — 可在 🧪 血糖实验 → 记录餐食 中添加。',
+    'No meals logged for this day yet — tap ＋ Log food.':
+      '这一天还没有记录餐食 — 点击 ＋ 记录饮食。',
     'Calorie target: UK average requirement (no Garmin Connect nutrition goal found).':
       '热量目标：英国平均需求（未找到 Garmin Connect 营养目标）。',
     'Already logged — tap ✕ on a chip to undo': '已记录 — 点击标签上的 ✕ 可撤销',
     // Meals & check-ins
     'Log check-in': '记录签到', 'Log a Meal': '记录一餐', 'When': '时间', 'What': '吃了什么',
-    '📷 Camera': '📷 拍照', '🖼️ Gallery (1–5)': '🖼️ 相册（1–5 张）', 'Macros, Tags & Barcode': '营养素、标签和条形码',
+    '📷 Camera': '📷 拍照', '🖼️ Gallery (1–5)': '🖼️ 相册（1–5 张）', 'Macros & Tags': '营养素和标签', '▥ Barcode': '▥ 条形码', '＋ Log food': '＋ 记录饮食',
+    'Portions': '份数', 'Now': '现在', '15 min ago': '15 分钟前', '30 min ago': '30 分钟前', '1 h ago': '1 小时前', '2 h ago': '2 小时前',
+    'Fewer portions': '减少份数', 'More portions': '增加份数', 'Quick times': '快捷时间', 'Grams eaten': '食用克数',
+    'The dashboard has been updated.': '面板已更新。', 'Reload': '刷新', 'Undo': '撤销', 'Try again': '重试',
     'Carbs (g)': '碳水（克）', 'Sugar (g)': '糖（克）', 'Protein (g)': '蛋白质（克）', 'Fat (g)': '脂肪（克）',
     'Fibre (g)': '膳食纤维（克）', 'kcal': '千卡', 'Tags': '标签', 'Look up': '查询', 'Scan barcode': '扫描条形码',
     'Barcode': '条形码', 'grams': '克', 'Save meal': '保存这一餐', 'Cancel edit': '取消编辑',

@@ -931,7 +931,7 @@
     <div class="journal-subtabs-wrap">
       <div class="journal-subtabs" id="journal-subtabs" role="tablist" aria-label="Journal sections">
         <button type="button" class="journal-subtab active" data-jtab="notes" role="tab" aria-selected="true">📝 Daily Note</button>
-        <button type="button" class="journal-subtab" data-jtab="experiment" role="tab" aria-selected="false">🧪 Glucose Experiment <span id="jtab-nudge-dot" class="jtab-dot" hidden></span></button>
+        <button type="button" class="journal-subtab" data-jtab="experiment" role="tab" aria-selected="false">🍽️ Log food <span id="jtab-nudge-dot" class="jtab-dot" hidden></span></button>
         <button type="button" class="journal-subtab" data-jtab="myday" role="tab" aria-selected="false">🌙 My Day</button>
         <button type="button" class="journal-subtab" data-jtab="food" role="tab" aria-selected="false">🥗 Food</button>
         <button type="button" class="journal-subtab" data-jtab="glucose" role="tab" aria-selected="false">🩸 Glucose</button>
@@ -1006,7 +1006,7 @@
       </div>
     </section>
 
-    <!-- Sub-tab 2: Glucose Experiment (mobile-first Meals + Energy/Focus Check-ins) -->
+    <!-- Sub-tab 2: Log food (mobile-first Meals + Energy/Focus Check-ins; id stays "experiment") -->
     <section class="journal-subpanel" id="jpanel-experiment" data-jpanel="experiment" hidden>
       <div id="checkin-nudge" class="nudge-banner" hidden>
         <span id="checkin-nudge-text"></span>
@@ -1015,12 +1015,25 @@
 
       <div class="journal-exp-grid">
         <div class="journal-card meal-form" id="meal-form">
-          <h2>Log a Meal <span class="info-icon" tabindex="0">i<span class="info-tooltip">Log what you ate and when. Just type it: meals you have logged before appear as you type and refill their own macros (free, no estimate), and <b>Get stats</b> estimates the macros from your words alone — no photo needed. <b>Camera / Gallery</b> asks Gemini (or Claude) to estimate portions and macros from 1–5 photos (check and correct before saving) — a photo or screenshot of a <b>nutrition label</b> is read exactly rather than estimated. Paste a <b>product or recipe link</b> and press Get stats to read the nutrition from that page. <b>Barcode</b> looks the product up on Open Food Facts. Tap a recent meal chip to re-log it — repeating the same meals makes the food ranking trustworthy.</span></span></h2>
+          <h2>Log a Meal <span class="info-icon" tabindex="0">i<span class="info-tooltip">Log what you ate and when. Just type it: meals you have logged before appear as you type and refill their own macros (free, no estimate), and <b>Get stats</b> estimates the macros from your words alone — no photo needed. <b>Camera / Gallery</b> asks Gemini (or Claude) to estimate portions and macros from 1–5 photos (check and correct before saving) — a photo or screenshot of a <b>nutrition label</b> is read exactly rather than estimated. Paste a <b>product or recipe link</b> and press Get stats to read the nutrition from that page. <b>Barcode</b> scans or looks the product up on Open Food Facts. The time follows the clock until you change it; the chips under it set it back by a few minutes. Tap a recent meal chip to re-log it — repeating the same meals makes the food ranking trustworthy.</span></span></h2>
           <div id="meal-staples" class="meal-staples"></div>
           <div class="meal-row">
             <label>When <input type="datetime-local" id="meal-time"></label>
+            <div class="meal-time-chips" id="meal-time-chips" role="group" aria-label="Quick times">
+              <button type="button" class="meal-time-chip active" data-ago="0">Now</button>
+              <button type="button" class="meal-time-chip" data-ago="15">15 min ago</button>
+              <button type="button" class="meal-time-chip" data-ago="30">30 min ago</button>
+              <button type="button" class="meal-time-chip" data-ago="60">1 h ago</button>
+              <button type="button" class="meal-time-chip" data-ago="120">2 h ago</button>
+            </div>
             <label class="meal-desc">What <input type="text" id="meal-desc" maxlength="300" autocomplete="off" placeholder="e.g. 2 eggs on toast, or paste a product link — then Get stats"></label>
-            <label class="meal-servings-label" title="How many portions this entry covers — the macros scale with it, so three of the same thing is one entry, not three">× <input type="number" id="meal-servings" min="0.25" max="20" step="0.5" value="1"></label>
+            <label class="meal-servings-label" title="How many portions this entry covers — the macros scale with it, so three of the same thing is one entry, not three">Portions
+              <span class="meal-stepper">
+                <button type="button" class="meal-step-btn" id="meal-servings-minus" aria-label="Fewer portions">−</button>
+                <input type="number" id="meal-servings" min="0.25" max="20" step="0.5" value="1" inputmode="decimal" aria-label="Portions">
+                <button type="button" class="meal-step-btn" id="meal-servings-plus" aria-label="More portions">+</button>
+              </span>
+            </label>
             <div id="meal-suggest" class="meal-suggest" hidden></div>
           </div>
           <div class="journal-actions meal-tools meal-photo-bar">
@@ -1029,9 +1042,17 @@
             <input type="file" id="meal-photo" accept="image/*" multiple hidden>
             <button id="meal-photo-btn" class="secondary-btn meal-touch-btn" type="button">🖼️ Gallery (1–5)</button>
             <button id="meal-text-btn" class="secondary-btn meal-touch-btn" type="button">🔢 Get stats</button>
+            <button id="meal-barcode-open" class="secondary-btn meal-touch-btn" type="button" aria-expanded="false" aria-controls="meal-barcode-row">▥ Barcode</button>
+          </div>
+          <div class="journal-actions meal-tools meal-barcode-row" id="meal-barcode-row" hidden>
+            <input type="text" id="meal-barcode" inputmode="numeric" placeholder="Barcode" class="meal-small" aria-label="Barcode">
+            <input type="number" id="meal-grams" min="1" placeholder="grams" class="meal-small" aria-label="Grams eaten">
+            <button id="meal-barcode-btn" class="secondary-btn meal-touch-btn" type="button">Look up</button>
+            <input type="file" id="meal-barcode-photo" accept="image/*" capture="environment" hidden>
+            <button id="meal-barcode-scan" class="secondary-btn meal-touch-btn" type="button" hidden>Scan barcode</button>
           </div>
           <details class="meal-drawer" id="meal-details-drawer">
-            <summary>Macros, Tags &amp; Barcode</summary>
+            <summary>Macros &amp; Tags</summary>
             <div class="weighin-grid meal-macros">
               <label>Carbs (g) <input type="number" id="meal-carbs_g" min="0" step="1"></label>
               <label>Sugar (g) <input type="number" id="meal-sugar_g" min="0" step="1"></label>
@@ -1041,18 +1062,11 @@
               <label>kcal <input type="number" id="meal-kcal" min="0" step="10"></label>
             </div>
             <label class="meal-tags">Tags <input type="text" id="meal-tags" placeholder="e.g. wholegrain, fruit"></label>
-            <div class="journal-actions meal-tools">
-              <input type="text" id="meal-barcode" inputmode="numeric" placeholder="Barcode" class="meal-small">
-              <input type="number" id="meal-grams" min="1" placeholder="grams" class="meal-small">
-              <button id="meal-barcode-btn" class="secondary-btn" type="button">Look up</button>
-              <input type="file" id="meal-barcode-photo" accept="image/*" capture="environment" hidden>
-              <button id="meal-barcode-scan" class="secondary-btn" type="button" hidden>Scan barcode</button>
-            </div>
           </details>
           <div class="journal-actions">
             <button id="meal-save" class="primary-btn meal-touch-btn" type="button">Save meal</button>
             <button id="meal-cancel" class="secondary-btn" type="button" hidden>Cancel edit</button>
-            <span id="meal-status" class="journal-status"></span>
+            <span id="meal-status" class="journal-status meal-status" role="status" aria-live="polite"></span>
           </div>
           <div id="meal-list" class="meal-list"></div>
         </div>
@@ -1143,6 +1157,7 @@
               <button type="button" class="secondary-btn food-nav-btn" id="food-next" aria-label="Next day">›</button>
             </div>
           </div>
+          <button type="button" class="primary-btn meal-touch-btn food-log-btn" id="food-log-btn">＋ Log food</button>
           <div class="food-kcal" id="food-kcal"></div>
           <div class="food-bars" id="food-bars"></div>
           <p class="journal-hint food-missing" id="food-missing" hidden></p>
