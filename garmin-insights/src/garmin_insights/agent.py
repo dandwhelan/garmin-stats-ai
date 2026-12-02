@@ -1338,7 +1338,7 @@ class HealthAgent:
             _m_conv = _glucose.convert_meals_payload(
                 _m_raw, getattr(self._settings, "glucose_units", "mmol")
             )
-            _raw_meals = _m_conv.get("meals") or []
+            _raw_meals = _m_conv.get("occasions") or _m_conv.get("meals") or []
             _raw_foods = _m_conv.get("foods") or []
             _raw_rises = _m_conv.get("unlogged_rises") or []
             if _raw_meals or _raw_rises:

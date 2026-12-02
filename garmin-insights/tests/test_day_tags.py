@@ -242,3 +242,23 @@ def test_a_rise_answered_ate_something_offers_to_log_the_meal(tmp_path):
     assert not [m for m in moments if m["kind"] == "glucose_rise"]
     meal_row = next(m for m in moments if m["kind"] == "meal")
     assert "glucose 5.0 → 9.0" in meal_row["detail"] and "question" not in meal_row
+
+
+def test_keywords_match_whole_words_not_fragments():
+    # "ill" in chilli, "ate" in chocolate/late, "car" in carbs, "ok" in took
+    assert day_tags.tag_for("", "Chilli for dinner") == "food"
+    assert day_tags.tag_for("", "Took the bins out") == day_tags.UNKNOWN
+    assert day_tags.tag_for("", "Counting carbs") == day_tags.UNKNOWN
+    assert day_tags.tag_for("", "Piece of chocolate") == "food"
+    assert day_tags.tag_for("", "Steak") == day_tags.UNKNOWN
+    # stems and whole short words still work
+    assert day_tags.tag_for("", "Walking") == "walk"
+    assert day_tags.tag_for("", "Went running") == "exercise"
+    assert day_tags.tag_for("", "Feeling ill") == "illness"
+    assert day_tags.tag_for("", "In the car") == "driving"
+
+
+def test_too_hot_or_cold_is_not_an_illness():
+    assert day_tags.tag_for("Too hot / cold", "") == "hot_cold"
+    assert day_tags.tag_for("", "Got a cold") == "illness"
+    assert day_tags.tag_for("", "Lying on my arm") == "sensor_artefact"

@@ -195,7 +195,7 @@ def convert_meals_payload(payload: dict[str, Any], units: str | None) -> dict[st
     out["units"] = unit_label
     if unit_label != "mg/dL":
         return out
-    for m in out.get("meals") or []:
+    for m in [*(out.get("meals") or []), *(out.get("occasions") or [])]:
         if isinstance(m, dict) and isinstance(m.get("response"), dict):
             _add_mgdl_keys(m["response"])
     for f in out.get("foods") or []:

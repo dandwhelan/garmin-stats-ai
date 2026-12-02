@@ -1401,19 +1401,30 @@ async def meals_estimate_text(req: MealTextEstimateRequest):
     if not text:
         raise HTTPException(status_code=400, detail="Describe the meal first")
 
-    gemini_key = (getattr(settings, "gemini_api_key", "") or "").strip()
     loop = asyncio.get_event_loop()
+    # A pasted link: read the nutrition the page states instead of estimating.
+    prompt = None
+    source = "text"
+    if meals.looks_like_url(text):
+        try:
+            page = await loop.run_in_executor(None, meals.page_nutrition_text, text)
+        except ValueError as ex:
+            raise HTTPException(status_code=422, detail=str(ex).capitalize())
+        prompt = meals.page_estimate_prompt(page)
+        source = "link"
+
+    gemini_key = (getattr(settings, "gemini_api_key", "") or "").strip()
     if gemini_key:
         gemini_model = getattr(settings, "gemini_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
         try:
             est = await loop.run_in_executor(
-                None, meals.estimate_from_text_gemini, gemini_key, gemini_model, text)
+                None, lambda: meals.estimate_from_text_gemini(gemini_key, gemini_model, text, prompt=prompt))
         except ValueError as ex:
             raise HTTPException(status_code=400, detail=str(ex))
         except Exception as ex:
             logger.exception("Meal text estimate (Gemini) failed")
             raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
-        return {"estimate": est, "provider": "gemini"}
+        return {"estimate": est, "provider": "gemini", "source": source}
 
     client = getattr(bundle.agent, "_client", None)
     if client is None:
@@ -1423,13 +1434,13 @@ async def meals_estimate_text(req: MealTextEstimateRequest):
         client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
     try:
         est = await loop.run_in_executor(
-            None, meals.estimate_from_text, client, settings.claude_model, text)
+            None, lambda: meals.estimate_from_text(client, settings.claude_model, text, prompt=prompt))
     except ValueError as ex:
         raise HTTPException(status_code=400, detail=str(ex))
     except Exception as ex:
         logger.exception("Meal text estimate failed")
         raise HTTPException(status_code=502, detail=f"Estimate failed: {ex}")
-    return {"estimate": est, "provider": "anthropic"}
+    return {"estimate": est, "provider": "anthropic", "source": source}
 
 
 @app.get("/api/meals/barcode/{code}")

@@ -33,7 +33,8 @@ from typing import Any
 # so put the specific ones ("late meal") above the general ones ("meal").
 TAG_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("sensor_artefact", "Lying on the sensor",
-     ("lying on the sensor", "on the sensor", "sensor", "compression", "slept on", "lay on")),
+     ("lying on the sensor", "on the sensor", "sensor", "compression", "slept on", "lay on",
+      "lying on", "on my arm")),
     ("late_meal", "Late or heavy meal", ("late / heavy meal", "late meal", "heavy meal", "big dinner")),
     ("alcohol", "Alcohol", ("alcohol", "beer", "wine", "pub", "drinks", "hungover", "hangover")),
     ("caffeine", "Caffeine", ("caffeine", "coffee", "espresso", "latte", "tea ", "energy drink")),
@@ -52,15 +53,16 @@ TAG_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("worry", "Worry or mind racing",
      ("worry", "worried", "anxiety", "anxious", "mind racing", "stress or anxiety", "stress / worry",
       "stress", "overthinking", "panic")),
+    # Above illness: "Too hot / cold" is about the room, not "a cold".
+    ("hot_cold", "Too hot or cold", ("too hot", "too warm", "too cold", "too hot / cold", "hot", "warm",
+                                     "cold room", "stuffy", "sweating")),
     ("illness", "Feeling ill",
      ("feeling ill", "getting ill", "illness", "ill", "cold", "virus", "sick", "run down", "poorly")),
-    ("hot_cold", "Too hot or cold", ("too hot", "too warm", "too hot / cold", "hot", "warm", "cold room",
-                                     "stuffy", "sweating")),
     ("shower", "Hot shower or bath", ("hot shower", "shower", "bath", "sauna")),
     ("noise", "Noise", ("noise", "noisy", "snoring", "neighbour", "dog")),
     ("toilet", "Toilet", ("toilet", "bathroom", "loo")),
     ("exercise", "Exercise", ("exercise", "unrecorded exercise", "workout", "late workout", "training",
-                              "gym", "run", "cycle", "sore from training")),
+                              "gym", "run", "running", "ran", "cycle", "sore from training")),
     ("walk", "Walking", ("walk", "walking", "dog walk", "stroll")),
     ("chores", "Housework or cooking",
      ("housework", "chores", "cleaning", "tidying", "cooking", "making breakfast", "washing", "garden")),
@@ -94,14 +96,29 @@ def _norm(text: str) -> str:
     return " " + re.sub(r"[^a-z0-9/ ]+", " ", str(text or "").lower()).strip() + " "
 
 
+def _keyword_pattern(keyword: str) -> re.Pattern[str]:
+    """A keyword matches from the start of a word, never mid-word ("ill" is
+    not in "chilli", "ate" is not in "chocolate"). Short ones (≤3 letters)
+    must be the whole word, so "car" is not "carbs"; longer ones may be a
+    stem ("worr…" style: "walk" still finds "walking")."""
+    k = _norm(keyword).strip()
+    tail = r"(?![a-z0-9])" if len(k) <= 3 else ""
+    return re.compile(r"(?<![a-z0-9])" + re.escape(k) + tail)
+
+
+_TAG_PATTERNS = tuple(
+    (tag, tuple(_keyword_pattern(k) for k in keywords)) for tag, _label, keywords in TAG_RULES
+)
+
+
 def tag_for(choice: str = "", note: str = "") -> str:
     """The canonical tag for one answer. ``unknown`` when it says nothing."""
     for text in (choice, note):
         hay = _norm(text)
         if hay.strip() in ("", *(_norm(u).strip() for u in _UNSURE)):
             continue
-        for tag, _label, keywords in TAG_RULES:
-            if any(k.strip() in hay for k in keywords):
+        for tag, patterns in _TAG_PATTERNS:
+            if any(p.search(hay) for p in patterns):
                 return tag
     return UNKNOWN
 

@@ -650,7 +650,7 @@ def generate_suggestions(
     end_plus_1 = (datetime.strptime(end, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
 
     meal_data = meals.analyse(db_path, start, end)
-    all_meals = meal_data.get("meals", [])
+    all_meals = meal_data.get("occasions") or meal_data.get("meals", [])
     foods = meal_data.get("foods", [])
     daily_meal = meals.daily_meal_metrics(db_path, start, end)
     summaries = _load_daily_summaries(db_path, start, end_plus_1)
@@ -1207,7 +1207,7 @@ def fit_and_predict_meal_response(
     summaries = _load_daily_summaries(db_path, min_date, max_date)
 
     eligible: list[dict[str, Any]] = [
-        m for m in analysis.get("meals", [])
+        m for m in (analysis.get("occasions") or analysis.get("meals", []))
         if _is_clean_response(m) and m.get("carbs_g") is not None
     ]
     n = len(eligible)
@@ -1366,7 +1366,7 @@ def cycle_glucose_context(
             by_phase_days[phase].append(merged)
 
     by_phase_meals: dict[str, list[dict[str, Any]]] = {p: [] for p in _CANONICAL_PHASES}
-    for m in meal_data.get("meals", []):
+    for m in meal_data.get("occasions") or meal_data.get("meals", []):
         if not _is_clean_response(m):
             continue
         phase = date_to_phase.get(m["date"])

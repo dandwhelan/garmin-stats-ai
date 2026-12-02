@@ -2634,7 +2634,8 @@ function renderMealResponses(data, insights = null) {
   if (!section) return;
   const unit = data?.units || insights?.units || 'mmol/L';
   const isMgdl = unit === 'mg/dL';
-  const withResp = (data?.meals || []).filter(m => m.response);
+  // One row per sitting: items logged together share a single response.
+  const withResp = (data?.occasions || data?.meals || []).filter(m => m.response);
 
   const hasSlug = renderMealSluggishness(data?.sluggishness, unit);
   const hasTod = renderMealTimeOfDay(data?.time_of_day, data?.foods, unit);
@@ -3113,6 +3114,7 @@ async function loadMealLog() {
       row.querySelector('[data-act="edit"]').addEventListener('click', () => {
         _resetMealForm();
         _mealEditId = meal.id;
+        document.getElementById('meal-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         document.getElementById('meal-time').value = meal.eaten_at.slice(0, 16);
         _fillMealForm(meal, meal.source);
         const drawer = document.getElementById('meal-details-drawer');
@@ -3225,7 +3227,7 @@ async function estimateMealFromText() {
   const desc = document.getElementById('meal-desc')?.value.trim() || '';
   if (!desc) { _mealStatus('Type what you ate first.'); return; }
   _hideMealSuggest();
-  _mealStatus('Working out the macros from your description…');
+  _mealStatus(/^https?:\/\/\S+$/i.test(desc) ? 'Reading the nutrition from that page…' : 'Working out the macros from your description…');
   try {
     const res = await fetch('/api/meals/estimate-text', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3235,12 +3237,16 @@ async function estimateMealFromText() {
     if (!res.ok) throw new Error(out.detail || `HTTP ${res.status}`);
     const est = out.estimate;
     _mealEstimate = est;
+    const fromLink = out.source === 'link';
     // Keep the user's own words as the description; take only the numbers.
-    _fillMealForm({ ...est, description: desc }, 'text');
+    // A pasted link is not a name, so there the page's product name is used.
+    _fillMealForm(fromLink ? est : { ...est, description: desc }, 'text');
     const drawer = document.getElementById('meal-details-drawer');
     if (drawer) drawer.open = true;
     const items = (est.items || []).map(i => i.grams ? `${i.name} ${Math.round(i.grams)} g` : i.name).join(', ');
-    _mealStatus(`Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} Check, then save.`);
+    _mealStatus(fromLink
+      ? `Read from the page. ${est.notes || ''} Set × for how much you had, then save.`
+      : `Estimate (${est.confidence} confidence)${items ? ': ' + items : ''}. ${est.notes || ''} Check, then save.`);
   } catch (e) {
     _mealStatus(`Estimate failed: ${e.message}`);
   }
@@ -8499,7 +8505,7 @@ function _mydaySaveNote(input) {
 function _mydayLogMeal(i) {
   const m = _mydayData?.moments?.[i];
   if (!m?.meal_at) return;
-  setJournalSubtab('notes');
+  setJournalSubtab('experiment');  // the meal form lives in that panel
   _resetMealForm();
   const when = document.getElementById('meal-time');
   if (when) when.value = m.meal_at;
