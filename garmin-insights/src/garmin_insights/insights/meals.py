@@ -35,7 +35,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from garmin_insights.insights import checkins, glucose
+from garmin_insights.insights import checkins, glucose, meal_factors
 from garmin_insights.stats_utils import (
     benjamini_hochberg,
     correlate_pair,
@@ -1226,6 +1226,16 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
             if r is not occ:
                 r["response"] = dict(resp, flags=list(flags))
 
+    # Context a carb count cannot see: carb source, gap since the last meal,
+    # carbs per protein. Rows of a sitting show the sitting's values.
+    meal_factors.annotate(occasions)
+    for occ in occasions:
+        ctx = {k: occ[k] for k in ("carb_sources", "hours_since_meal", "carbs_per_protein") if k in occ}
+        for it in occ.get("items") or []:
+            row = next((m for m in meals if m.get("id") == it.get("id")), None)
+            if row is not None and row is not occ:
+                row.update(ctx)
+
     # ``meals`` are the rows as logged (for the log and editing); ``occasions``
     # are the unit of analysis — use them for anything that compares responses.
     return {
@@ -1239,6 +1249,7 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
             db_path, unlogged_rises(curve, times, activities, start, end)) if has_glucose else [],
         "sluggishness": sluggishness_analysis(occasions),
         "time_of_day": time_of_day_summary(occasions),
+        "factors": meal_factors.factor_summary(occasions, CONFOUNDING_FLAGS),
     }
 
 

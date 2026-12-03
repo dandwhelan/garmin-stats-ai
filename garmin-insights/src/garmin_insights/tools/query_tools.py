@@ -2264,7 +2264,13 @@ def get_all_tools_anthropic(handler: QueryToolHandler) -> list[dict]:
                 "meal logged (possible missed log). 'eating_habits' is when this "
                 "user normally eats (usual clock time per weekday and part of the "
                 "day, from up to 180 days of logs) and what they usually log at "
-                "this hour. Defaults to the last 14 days."
+                "this hour. Each meal also carries context a carb count misses: "
+                "carb_sources (bread, rice, fruit... read from the description), "
+                "hours_since_meal and carbs_per_protein. 'factors' groups the "
+                "clean responses by carb source, gap since the last meal, "
+                "starting glucose and carbs per protein (median rise and peak; "
+                "reliable=true needs 3+ meals) — descriptive, not causal. "
+                "Defaults to the last 14 days."
             ),
             "input_schema": {
                 "type": "object",
