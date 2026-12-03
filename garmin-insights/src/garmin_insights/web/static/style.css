@@ -2597,18 +2597,26 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-quick-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.74rem; color: var(--muted); cursor: pointer; user-select: none; white-space: nowrap; }
 .meal-quick-toggle input { accent-color: var(--accent, var(--green)); margin: 0; }
 .meal-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
-.meal-tile { position: relative; display: flex; flex-direction: column; gap: 3px; min-height: 58px; text-align: left; border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: var(--radius-sm); padding: 9px 11px; font: inherit; font-size: 0.84rem; line-height: 1.25; cursor: pointer; }
+.meal-tile { position: relative; display: flex; flex-direction: column; gap: 4px; min-height: 62px; text-align: left; border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: var(--radius-sm); padding: 10px 12px; font: inherit; font-size: 0.92rem; line-height: 1.25; cursor: pointer; }
 .meal-tile:hover { border-color: var(--accent); }
 .meal-tile.on-plate { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .meal-tile-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-right: 22px; }
-.meal-tile small { color: var(--muted); font-size: 0.74rem; }
+.meal-tile small { color: var(--muted); font-size: 0.8rem; }
 .meal-tile-count { position: absolute; top: 7px; right: 9px; font-size: 0.74rem; font-weight: 600; color: var(--accent); }
 .meal-usuals-more { margin-top: 6px; border: none; background: none; color: var(--muted); font: inherit; font-size: 0.78rem; cursor: pointer; padding: 6px 2px; text-decoration: underline; }
-.meal-habits { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.meal-habits { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 8px; }
+.meal-usuals-title { font-size: 0.95rem; }
+.meal-usuals-title span { font-weight: 400; color: var(--muted); }
+.meal-staples { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+/* Dark theme: grey-on-navy secondary text and near-invisible borders made
+   this card hard to read. Lift both inside the form only. */
+:root[data-theme="dark"] .meal-form { --muted: #b4bdcc; --border: #46507a; }
+:root[data-theme="dark"] .meal-form .meal-tile, :root[data-theme="dark"] .meal-form .meal-chip, :root[data-theme="dark"] .meal-form .meal-time-chip, :root[data-theme="dark"] .meal-form .meal-suggest-row { background: #2a3050; color: #f1f5f9; }
+:root[data-theme="dark"] .meal-form input::placeholder { color: #98a2b5; opacity: 1; }
 .meal-habit-time { border: 1px solid var(--border); background: none; color: var(--text); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 0.76rem; font-variant-numeric: tabular-nums; cursor: pointer; }
 .meal-habit-time.done { color: var(--muted); }
 .meal-habit-time.next { border-color: var(--accent); }
-.meal-habit-log { margin-top: 6px; font-size: 0.78rem; color: var(--muted); }
+.meal-habit-log { margin-top: 6px; font-size: 0.84rem; color: var(--muted); }
 .meal-habit-log summary { cursor: pointer; padding: 4px 0; }
 .meal-habit-log table { border-collapse: collapse; margin: 4px 0 6px; }
 .meal-habit-log th { text-align: left; font-weight: 500; padding: 2px 12px 2px 0; color: var(--text); }
@@ -2930,9 +2938,30 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   .meal-stepper { width: 100%; }
   .meal-plate-stepper { width: auto; }
   .meal-plate-stepper .meal-step-btn, .meal-plate-remove { min-width: 44px; min-height: 44px; }
-  .meal-tiles { grid-template-columns: 1fr 1fr; }
-  .meal-tile { min-height: 64px; }
-  .meal-habit-time { min-height: 36px; padding: 6px 12px; }
+  /* Phone sizes: the first pass shipped 12–13 px text here, which was hard
+     to read at arm's length. Nothing a thumb aims at is under 15 px now. */
+  .meal-tiles { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .meal-tile { min-height: 76px; padding: 12px 13px; font-size: 1rem; }
+  .meal-tile small { font-size: 0.88rem; }
+  .meal-tile-count { font-size: 0.9rem; }
+  .meal-usuals-title { font-size: 1.05rem; }
+  .meal-quick-toggle { font-size: 0.88rem; }
+  .meal-usuals-more { font-size: 0.95rem; min-height: 40px; }
+  .meal-habit-log { font-size: 0.95rem; }
+  .meal-habit-log summary { padding: 10px 0; }
+  .meal-habit-log .journal-hint { font-size: 0.88rem; }
+  .meal-habit-time { min-height: 40px; padding: 8px 14px; font-size: 0.95rem; }
+  .meal-plate { padding: 12px 14px; }
+  .meal-plate-head { font-size: 1.05rem; }
+  .meal-plate-time { font-size: 0.92rem; }
+  .meal-plate-row { font-size: 1rem; padding: 8px 0; }
+  .meal-plate-name { white-space: normal; }
+  .meal-plate-totals b { font-size: 1.1rem; }
+  .meal-plate-totals small { font-size: 0.82rem; }
+  .meal-form .meal-row label, .meal-form .meal-drawer summary { font-size: 0.95rem; }
+  .meal-form .meal-row input { font-size: 1rem; }
+  .meal-suggest-desc { font-size: 1rem; }
+  .meal-suggest-macros { font-size: 0.85rem; }
   .meal-stepper input { flex: 1 1 auto; width: auto; }
   .meal-step-btn { min-width: 56px; min-height: 44px; }
   .meal-time-chips { order: 0; flex: none; }

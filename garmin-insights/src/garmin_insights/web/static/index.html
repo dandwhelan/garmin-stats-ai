@@ -1016,18 +1016,6 @@
       <div class="journal-exp-grid">
         <div class="journal-card meal-form" id="meal-form">
           <h2>Log a Meal <span class="info-icon" tabindex="0">i<span class="info-tooltip">Log what you ate and when. Just type it: meals you have logged before appear as you type and refill their own macros (free, no estimate), and <b>Get stats</b> estimates the macros from your words alone — no photo needed. <b>Camera / Gallery</b> asks Gemini (or Claude) to estimate portions and macros from 1–5 photos (check and correct before saving) — a photo or screenshot of a <b>nutrition label</b> is read exactly rather than estimated. Paste a <b>product or recipe link</b> and press Get stats to read the nutrition from that page. <b>Barcode</b> scans or looks the product up on Open Food Facts. The time follows the clock until you change it; the chips under it set it back by a few minutes. <b>Your usuals</b> at the top are what you normally eat at this hour on this kind of day, learned from your own log: tap one to put it on <b>This sitting</b>, add anything else with <b>＋ Add to sitting</b>, then save the sitting once — everything lands at the same time as one meal with one glucose response. Repeating the same meals makes the food ranking trustworthy.</span></span></h2>
-          <div id="meal-staples" class="meal-staples"></div>
-          <div id="meal-plate" class="meal-plate" hidden>
-            <div class="meal-plate-head"><b>This sitting</b><span id="meal-plate-time" class="meal-plate-time"></span></div>
-            <div id="meal-plate-items"></div>
-            <div id="meal-plate-totals" class="meal-plate-totals"></div>
-            <div id="meal-plate-with" class="meal-plate-with" hidden></div>
-            <div class="journal-actions">
-              <button id="meal-plate-save" class="primary-btn meal-touch-btn" type="button">Save sitting<span id="meal-plate-count"></span></button>
-              <button id="meal-plate-clear" class="secondary-btn" type="button">Clear</button>
-            </div>
-          </div>
-          <span id="meal-top-status" class="journal-status meal-status meal-top-status"></span>
           <div class="meal-row">
             <label>When <input type="datetime-local" id="meal-time"></label>
             <div class="meal-time-chips" id="meal-time-chips" role="group" aria-label="Quick times">
@@ -1062,6 +1050,18 @@
             <input type="file" id="meal-barcode-photo" accept="image/*" capture="environment" hidden>
             <button id="meal-barcode-scan" class="secondary-btn meal-touch-btn" type="button" hidden>Scan barcode</button>
           </div>
+          <div id="meal-staples" class="meal-staples"></div>
+          <div id="meal-plate" class="meal-plate" hidden>
+            <div class="meal-plate-head"><b>This sitting</b><span id="meal-plate-time" class="meal-plate-time"></span></div>
+            <div id="meal-plate-items"></div>
+            <div id="meal-plate-totals" class="meal-plate-totals"></div>
+            <div id="meal-plate-with" class="meal-plate-with" hidden></div>
+            <div class="journal-actions">
+              <button id="meal-plate-save" class="primary-btn meal-touch-btn" type="button">Save sitting<span id="meal-plate-count"></span></button>
+              <button id="meal-plate-clear" class="secondary-btn" type="button">Clear</button>
+            </div>
+          </div>
+          <span id="meal-top-status" class="journal-status meal-status meal-top-status"></span>
           <details class="meal-drawer" id="meal-details-drawer">
             <summary>Macros &amp; Tags</summary>
             <div class="weighin-grid meal-macros">

@@ -3444,20 +3444,23 @@ function _renderUsuals() {
   const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const weekRows = dayNames.map((d, w) => (week[w] || []).length
     ? `<tr><th>${d}</th><td>${week[w].map(e => `${e.time}${e.n > 1 ? `<small> ${e.n}×</small>` : ''}`).join(' · ')}</td></tr>` : '').join('');
-  const weekHtml = weekRows
-    ? `<details class="meal-habit-log"><summary>When you usually eat</summary><table>${weekRows}</table>` +
+  // The habit times and the per-weekday table live in one fold-out: shown
+  // open they pushed the form a screen down on a phone.
+  const weekHtml = (habitLine || weekRows)
+    ? `<details class="meal-habit-log"><summary>When you usually eat</summary>${habitLine}` +
+        (weekRows ? `<table>${weekRows}</table>` : '') +
         `<small class="journal-hint">From ${habits.sittings} sittings on ${habits.days_logged} logged days. It sharpens as you log.</small></details>`
     : '';
   box.innerHTML =
     `<div class="meal-staples-head">` +
-      `<small class="journal-hint">Your usuals for ${escapeHtml(_usuals.at.slice(11, 16))}</small>` +
+      `<b class="meal-usuals-title">Your usuals <span>for ${escapeHtml(_usuals.at.slice(11, 16))}</span></b>` +
       `<label class="meal-quick-toggle" title="When ticked, tapping a meal logs it straight away instead of adding it to a sitting">` +
         `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
       `</label>` +
     `</div>` +
     `<div class="meal-tiles">${shown.map(tile).join('')}</div>` +
     (rows.length > _USUALS_SHOWN ? `<button type="button" class="meal-usuals-more">${_usualsMore ? 'Fewer' : 'More'}</button>` : '') +
-    habitLine + weekHtml;
+    weekHtml;
   const quickToggle = document.getElementById('meal-quick-save');
   quickToggle?.addEventListener('change', () => {
     localStorage.setItem('meal-quick-save', quickToggle.checked ? '1' : '0');
