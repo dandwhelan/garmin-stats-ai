@@ -173,7 +173,7 @@ def _load_glucose_stability(db_path: str, start: str, end: str) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame(columns=cols)
 
-    clean = df[~df["early_sensor"] & ~df["compression_low"]]
+    clean = df[glucose.clean_mask(df)]
     if clean.empty:
         return pd.DataFrame(columns=cols)
 

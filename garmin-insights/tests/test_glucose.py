@@ -403,3 +403,66 @@ def test_day_status_explains_missing_metrics(tmp_path):
     day = glucose.daily_metrics(db, "2026-11-10", "2026-11-10")["2026-11-10"]
     assert day["glucose_status"] == "sensor_warmup" and "glucose_mean_mmol" not in day
     assert "glucose_status" in glucose.SUMMARY_KEYS
+
+
+# ---------------------------------------------------------------------------
+# Sensor-pressure lows and the numbers they must not reach
+# ---------------------------------------------------------------------------
+def _flagged_day(values_by_minute, start=datetime(2026, 11, 10, tzinfo=timezone.utc)):
+    """Two flat lead-in days (so nothing is early-sensor), then one reading a
+    minute for the given ``{(from_min, to_min): mmol}`` day, flat 4.4 otherwise."""
+    import pandas as pd
+
+    rows = _rows(start - timedelta(days=2), [5.5] * (2 * 96), step_min=15)
+    vals = []
+    for m in range(0, 24 * 60, 5):
+        vals.append(next((v for (a, b), v in values_by_minute.items() if a <= m <= b), 4.4))
+    rows += _rows(start, vals, step_min=5, source="libreview_csv")
+    df = pd.DataFrame(rows)
+    df["time"] = pd.to_datetime(df["time"], utc=True)
+    df["mmol"] = df["mg_dl"] / glucose.MGDL_PER_MMOL
+    return glucose.flag_quality(df)
+
+
+def test_one_answer_excludes_every_dip_of_a_sawtooth_low():
+    """My Day shows dips 45 min apart as ONE moment; the answer has to remove
+    all of them, not just the dip nearest the answer's time."""
+    # 14:00-14:20 and 14:50-15:10 (30 min apart), then a separate dip at 18:00.
+    df = _flagged_day({(840, 860): 3.3, (890, 910): 3.2, (1080, 1090): 3.4})
+    out = glucose.apply_user_artefacts(df, [datetime(2026, 11, 10, 14, 0)])
+    day = out[out["local"].dt.day == 10]
+    flagged = day[day["user_artefact"]]
+    lows = day[day["mmol"] < glucose.TIGHT_LOW_MMOL]
+    afternoon = lows[lows["local"].dt.hour < 17]
+    assert afternoon["user_artefact"].all()
+    # The in-range readings between the two dips stay in the day...
+    between = day[(day["local"].dt.hour == 14) & (day["local"].dt.minute == 35)]
+    assert not between["user_artefact"].any()
+    # ...and a dip hours later is a different episode.
+    assert not lows[lows["local"].dt.hour == 18]["user_artefact"].any()
+    assert len(flagged) < 20
+
+
+def test_a_smaller_overnight_drop_counts_when_it_goes_under_range():
+    """From a 4.4 baseline the old 1.5 mmol/L rule needed a reading below 2.9."""
+    df = _flagged_day({(120, 135): 3.2})           # 02:00, down 1.2 and straight back
+    night = df[(df["local"].dt.day == 10) & (df["local"].dt.hour == 2)]
+    assert night[night["mmol"] < 3.9]["compression_low"].all()
+    # The same size of drop that stays in range is not touched.
+    df2 = _flagged_day({(0, 1439): 5.4, (120, 135): 4.2})
+    assert not df2[df2["local"].dt.day == 10]["compression_low"].any()
+
+
+def test_fasting_is_a_median_so_one_dip_does_not_move_it():
+    df = _flagged_day({(270, 280): 3.0})           # 04:30-04:40, in the afternoon rule's blind spot
+    df["compression_low"] = False              # pretend no detector caught it
+    day = df[df["local"].dt.day == 10]
+    assert glucose.day_metrics(day)["glucose_fasting_mmol"] == 4.4
+
+
+def test_clean_mask_is_the_one_definition():
+    df = _flagged_day({(840, 860): 3.3})
+    df = glucose.apply_user_artefacts(df, [datetime(2026, 11, 10, 14, 0)])
+    mask = glucose.clean_mask(df)
+    assert not mask[df["user_artefact"]].any() and not mask[df["early_sensor"]].any()
+    assert mask.sum() == len(df) - int((df["user_artefact"] | df["early_sensor"] | df["compression_low"]).sum())

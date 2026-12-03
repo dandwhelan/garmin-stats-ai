@@ -90,6 +90,7 @@ _MIN_NOTE_USES = 2       # a note this often becomes a chip of its own
 _MAX_LEARNED_CHIPS = 3
 PATTERN_DAYS = 90
 _MIN_TAG_USES = 2        # below this a tag is noise, not a pattern
+_MIN_SHARE_N = 5         # below this many answers show counts, not percentages
 
 
 def _norm(text: str) -> str:
@@ -161,6 +162,32 @@ def _window(days: int) -> tuple[str, str]:
 
 # ------------------------------------------------------------------ patterns
 
+_REBOUND_MIN = 60   # a rise this soon after a sensor-pressure low is that low ending
+
+
+def _without_rebounds(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop glucose-rise answers given for the climb out of a low the user
+    later put down to sensor pressure: the rise was the reading recovering,
+    so its "Not sure" / "Woke up" says nothing about what raises glucose."""
+    def mins(hm: str) -> int | None:
+        try:
+            return int(hm[:2]) * 60 + int(hm[3:5])
+        except (ValueError, TypeError):
+            return None
+
+    lows: dict[str, list[int]] = {}
+    for r in rows:
+        if r["kind"] == "glucose_low" and r["tag"] == "sensor_artefact" and mins(r["moment_time"]) is not None:
+            lows.setdefault(r["date"], []).append(mins(r["moment_time"]))
+    out = []
+    for r in rows:
+        t = mins(r["moment_time"]) if r["kind"] == "glucose_rise" else None
+        if t is not None and any(0 <= t - lo <= _REBOUND_MIN for lo in lows.get(r["date"], [])):
+            continue
+        out.append(r)
+    return out
+
+
 def patterns(db_path: str, days: int = PATTERN_DAYS) -> dict[str, Any]:
     """Ranked causes per moment kind over the last ``days``.
 
@@ -168,7 +195,7 @@ def patterns(db_path: str, days: int = PATTERN_DAYS) -> dict[str, Any]:
     ``lines`` are ready-to-show plain-English findings.
     """
     start, end = _window(days)
-    rows = _rows(db_path, start, end)
+    rows = _without_rebounds(_rows(db_path, start, end))
     kinds: dict[str, dict[str, Any]] = {}
     for r in rows:
         k = kinds.setdefault(r["kind"], {"n": 0, "tags": {}})
@@ -194,6 +221,7 @@ def patterns(db_path: str, days: int = PATTERN_DAYS) -> dict[str, Any]:
             t["peak_hour"] = max(set(hours), key=hours.count) if hours else None
             ranked.append(t)
         k["tags"] = ranked
+        k["show_share"] = k["n"] >= _MIN_SHARE_N
         k["top"] = next((t for t in ranked if t["tag"] not in _NON_CAUSAL and t["n"] >= _MIN_TAG_USES), None)
 
     return {
@@ -225,7 +253,9 @@ def pattern_lines(kinds: dict[str, dict[str, Any]]) -> list[str]:
         noun = _KIND_NOUNS.get(kind, kind)
         top = k.get("top")
         if top:
-            bits = [f"{top['label'].lower()} {top['n']}× ({top['share_pct']}%)"]
+            # A share of three answers is not a percentage worth printing.
+            share = f" ({top['share_pct']}%)" if k["n"] >= _MIN_SHARE_N else f" of {k['n']}"
+            bits = [f"{top['label'].lower()} {top['n']}×{share}"]
             runner = next((t for t in k["tags"]
                            if t["tag"] not in _NON_CAUSAL and t["tag"] != top["tag"]
                            and t["n"] >= _MIN_TAG_USES), None)

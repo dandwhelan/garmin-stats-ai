@@ -63,6 +63,10 @@ _NEW_SESSION_GAP_H = 24
 # reached at ≥0.04 mmol/L/min, and recovered within 2 h.
 _COMPRESSION_HOURS = (22, 8)       # local wall-clock window [22:00, 08:00)
 _COMPRESSION_DROP_MMOL = 1.5
+# A smaller drop also counts when it takes the reading under the range: from
+# an overnight baseline of ~4.3 the full 1.5 means going below 2.8, so real
+# pressure dips to 3.0-3.3 were never caught and were counted as lows.
+_COMPRESSION_DROP_LOW_MMOL = 1.0
 _COMPRESSION_MIN_RATE = 0.04       # mmol/L per minute
 _COMPRESSION_MAX_MIN = 120
 _COMPRESSION_RECOVER_MMOL = 0.6
@@ -509,19 +513,24 @@ def flag_quality(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-# A user-flagged artefact excludes the low episode ITSELF, found in the data
-# around the answer's time, plus a short shoulder each side for the descent
-# and the recovery. A flat window per answer was too blunt: six answers in a
-# day removed six hours and pushed the day under the coverage gate.
-_ARTEFACT_MARGIN_MIN = 10    # shoulder either side of the low run
-_ARTEFACT_SEARCH_MIN = 30    # how far from the answer to look for that run
-_ARTEFACT_MAX_MIN = 120      # a pressure low longer than this is something else
+# A user-flagged artefact excludes the low readings of the episode the user
+# answered about, plus a short shoulder each side for the descent and the
+# recovery. "How was my day?" shows one moment for dips that come back within
+# 45 minutes of each other (a saw-tooth night), so the same bridging is used
+# here: every dip of that moment goes, not just the one nearest the answer.
+# Only the low runs are removed — the in-range readings between them stay, so
+# a long broken night does not push the day under the coverage gate.
+_ARTEFACT_MARGIN_MIN = 10    # shoulder either side of each low run
+_ARTEFACT_SEARCH_MIN = 30    # how far from the answer to look for the episode
+_ARTEFACT_BRIDGE_MIN = 45    # dips this close together are one episode (as in My Day)
+_ARTEFACT_MAX_MIN = 240      # an episode longer than this is something else
 
 
-def _artefact_span(local: pd.Series, mmol: np.ndarray, anchor: pd.Timestamp,
-                   ) -> tuple[pd.Timestamp, pd.Timestamp]:
-    """The stretch to exclude for one "lying on the sensor" answer."""
+def _artefact_mask(local: pd.Series, mmol: np.ndarray, anchor: pd.Timestamp) -> np.ndarray:
+    """The readings to exclude for one "lying on the sensor" answer."""
     margin = pd.Timedelta(minutes=_ARTEFACT_MARGIN_MIN)
+    bridge = pd.Timedelta(minutes=_ARTEFACT_BRIDGE_MIN)
+    t = local.to_numpy()
     below = mmol < TIGHT_LOW_MMOL
     near = ((local >= anchor - pd.Timedelta(minutes=_ARTEFACT_SEARCH_MIN))
             & (local <= anchor + pd.Timedelta(minutes=_ARTEFACT_SEARCH_MIN))).to_numpy()
@@ -529,16 +538,29 @@ def _artefact_span(local: pd.Series, mmol: np.ndarray, anchor: pd.Timestamp,
     if not hits.size:
         # The readings moved (or the low was never under the limit): fall back
         # to the shoulders alone rather than guessing at an episode.
-        return anchor - margin, anchor + margin
+        return ((local >= anchor - margin) & (local <= anchor + margin)).to_numpy()
+    lows = np.flatnonzero(below)
     i, j = int(hits[0]), int(hits[-1])
-    while i - 1 >= 0 and below[i - 1]:
-        i -= 1
-    while j + 1 < len(below) and below[j + 1]:
-        j += 1
-    start, end = local.iloc[i] - margin, local.iloc[j] + margin
-    if end - start > pd.Timedelta(minutes=_ARTEFACT_MAX_MIN):
-        end = start + pd.Timedelta(minutes=_ARTEFACT_MAX_MIN)
-    return start, end
+    limit = pd.Timedelta(minutes=_ARTEFACT_MAX_MIN)
+    pos_i, pos_j = int(np.searchsorted(lows, i)), int(np.searchsorted(lows, j))
+    # Walk outwards over the low readings, joining any within the bridge.
+    while pos_i > 0 and t[i] - t[lows[pos_i - 1]] <= bridge and t[j] - t[lows[pos_i - 1]] <= limit:
+        pos_i -= 1
+        i = int(lows[pos_i])
+    while pos_j + 1 < lows.size and t[lows[pos_j + 1]] - t[j] <= bridge and t[lows[pos_j + 1]] - t[i] <= limit:
+        pos_j += 1
+        j = int(lows[pos_j])
+    mask = np.zeros(len(mmol), dtype=bool)
+    k = pos_i
+    while k <= pos_j:
+        # One contiguous run of low readings, widened by the shoulders.
+        e = k
+        while e + 1 <= pos_j and lows[e + 1] == lows[e] + 1:
+            e += 1
+        mask |= ((local >= local.iloc[int(lows[k])] - margin)
+                 & (local <= local.iloc[int(lows[e])] + margin)).to_numpy()
+        k = e + 1
+    return mask
 
 
 def apply_user_artefacts(df: pd.DataFrame, anchors: Sequence[Any]) -> pd.DataFrame:
@@ -546,10 +568,10 @@ def apply_user_artefacts(df: pd.DataFrame, anchors: Sequence[Any]) -> pd.DataFra
 
     ``anchors`` are the local times of ``glucose_low`` moments answered that
     way in "How was my day?" — real pressure drops the compression detector
-    missed. Each anchor is grown into the actual run of readings under
-    ``TIGHT_LOW_MMOL`` around it, so a 20-minute low costs 40 minutes of the
-    day and not a flat hour. Excluded from every glucose number exactly as a
-    detected compression low is.
+    missed. Each anchor is grown into the low readings of that moment (see
+    ``_artefact_mask``), so a 20-minute low costs 40 minutes of the day and
+    not a flat hour. Excluded from every glucose number exactly as a detected
+    compression low is.
     """
     if df.empty or not len(anchors):
         return df
@@ -557,11 +579,20 @@ def apply_user_artefacts(df: pd.DataFrame, anchors: Sequence[Any]) -> pd.DataFra
     mmol = df["mmol"].to_numpy()
     flag = df["user_artefact"].astype(bool).to_numpy().copy()
     for anchor in anchors:
-        start, end = _artefact_span(local, mmol, pd.Timestamp(anchor))
-        flag |= ((local >= start) & (local <= end)).to_numpy()
+        flag |= _artefact_mask(local, mmol, pd.Timestamp(anchor))
     df = df.copy()
     df["user_artefact"] = flag
     return df
+
+
+def clean_mask(df: pd.DataFrame) -> pd.Series:
+    """True for readings that count: not the sensor's first day, not a
+    compression low and not a low the user put down to sensor pressure.
+    The one definition every glucose number should share."""
+    mask = ~df["early_sensor"].astype(bool) & ~df["compression_low"].astype(bool)
+    if "user_artefact" in df:
+        mask &= ~df["user_artefact"].astype(bool)
+    return mask
 
 
 def _in_overnight_window(local: pd.Series) -> pd.Series:
@@ -580,7 +611,8 @@ def _compression_lows(df: pd.DataFrame) -> pd.Series:
     mmol = df["mmol"].to_numpy()
     times = df["time"].reset_index(drop=True)
     overnight = _in_overnight_window(df["local"]).to_numpy()
-    low = (mmol <= baseline - _COMPRESSION_DROP_MMOL) & overnight
+    low = overnight & ((mmol <= baseline - _COMPRESSION_DROP_MMOL)
+                       | ((mmol <= baseline - _COMPRESSION_DROP_LOW_MMOL) & (mmol < TIGHT_LOW_MMOL)))
 
     i, n = 0, len(df)
     while i < n:
@@ -659,8 +691,7 @@ def day_metrics(day_df: pd.DataFrame, interval_min: float | None = None) -> dict
     """
     day_df = day_df.sort_values("time")
     n_total = len(day_df)
-    is_clean = (~day_df["early_sensor"] & ~day_df["compression_low"]
-                & ~day_df.get("user_artefact", False)).to_numpy(dtype=bool)
+    is_clean = clean_mask(day_df).to_numpy(dtype=bool)
     clean = day_df[is_clean]
     if interval_min is None:
         covered_min = float(_reading_minutes(day_df)[is_clean].sum())
@@ -696,7 +727,9 @@ def day_metrics(day_df: pd.DataFrame, interval_min: float | None = None) -> dict
         "glucose_min_mmol": _round(v.min()),
         "glucose_max_mmol": _round(v.max()),
         "glucose_overnight_mmol": _round(overnight.mean()) if len(overnight) >= 3 else None,
-        "glucose_fasting_mmol": _round(fasting.mean()) if len(fasting) >= 2 else None,
+        # Median, not mean: one short dip in the 04-06 window (an arm lain on
+        # that no detector caught) used to drag the whole fasting figure down.
+        "glucose_fasting_mmol": _round(fasting.median()) if len(fasting) >= 2 else None,
     })
     return {k: val for k, val in out.items() if val is not None}
 
@@ -830,7 +863,7 @@ def summary(db_path: str, start: str, end: str, include_series: bool = True) -> 
         day: day_metrics(g)
         for day, g in df.assign(_day=df["local"].dt.strftime("%Y-%m-%d")).groupby("_day")
     }
-    clean = df[~df["early_sensor"] & ~df["compression_low"] & ~df["user_artefact"].astype(bool)]
+    clean = df[clean_mask(df)]
     out: dict[str, Any] = {
         "available": True,
         "start": start,

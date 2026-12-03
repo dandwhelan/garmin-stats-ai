@@ -2716,6 +2716,19 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .sensor-phase.current { border-color: var(--accent); background: var(--accent-soft); }
 .sensor-phase b { display: block; color: var(--text); margin-bottom: 2px; }
 .sensor-phase small { color: var(--muted); }
+.sensor-sofar { margin: 12px 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.sensor-sofar h3 { font-size: 0.92rem; margin: 0 0 8px; }
+.sensor-sofar h4 { font-size: 0.8rem; margin: 12px 0 4px; color: var(--muted); font-weight: 600; }
+.sofar-table td small { color: var(--muted); margin-left: 4px; }
+.sofar-note { color: var(--muted); font-style: italic; }
+.sofar-list { margin: 0 0 0 18px; display: flex; flex-direction: column; gap: 4px; }
+.sofar-list small { color: var(--muted); }
+.sofar-serving { display: inline-block; padding: 1px 8px; margin: 1px 2px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); white-space: nowrap; }
+.sofar-serving.untrusted, .meal-table td.meal-flags.untrusted { color: var(--muted); }
+.sofar-serving.untrusted b { font-weight: 400; text-decoration: line-through; }
+.sofar-line { margin: 10px 0 0; }
+.meal-table td.meal-flags { white-space: normal; min-width: 130px; font-size: 0.76rem; }
+.meal-unlogged-said { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 
 /* ---- Journal sub-tabs (matches top Soft Bento island pill) & bubble cards ---- */
 .journal-subtabs-wrap {
