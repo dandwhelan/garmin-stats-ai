@@ -3084,18 +3084,28 @@ function _localNowInput() {
 // Status line under the form. `kind` colours it ('ok' | 'error'); `action`
 // adds one inline button (Undo, Try again) that lives until the next status.
 function _mealStatus(msg, opts = {}) {
-  const el = document.getElementById('meal-status');
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.toggle('error', opts.kind === 'error');
-  el.classList.toggle('ok', opts.kind === 'ok');
-  if (opts.action) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'meal-status-action';
-    b.textContent = opts.action.label;
-    b.addEventListener('click', opts.action.fn, { once: true });
-    el.append(' ', b);
+  // `top` repeats the message beside the usuals and the sitting, which sit a
+  // screen above the form's own status line on a phone.
+  const top = document.getElementById('meal-top-status');
+  let used = false;
+  for (const el of [document.getElementById('meal-status'), top]) {
+    if (!el) continue;
+    const show = el !== top || opts.top;
+    el.textContent = show ? msg : '';
+    el.classList.toggle('error', show && opts.kind === 'error');
+    el.classList.toggle('ok', show && opts.kind === 'ok');
+    if (show && opts.action) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'meal-status-action';
+      b.textContent = opts.action.label;
+      b.addEventListener('click', () => {
+        if (used) return;
+        used = true;
+        opts.action.fn();
+      }, { once: true });
+      el.append(' ', b);
+    }
   }
 }
 
@@ -3103,7 +3113,7 @@ function _mealStatus(msg, opts = {}) {
 // used to send the meal twice.
 let _mealBusy = false;
 const _MEAL_BUSY_IDS = ['meal-save', 'meal-text-btn', 'meal-photo-btn', 'meal-photo-camera-btn',
-  'meal-barcode-btn', 'meal-barcode-scan', 'meal-barcode-open'];
+  'meal-barcode-btn', 'meal-barcode-scan', 'meal-barcode-open', 'meal-plate-save', 'meal-add-plate'];
 function _setMealBusy(on, btnId, label) {
   _mealBusy = on;
   for (const id of _MEAL_BUSY_IDS) {
@@ -3149,7 +3159,9 @@ function _setMealTime(value, auto, ago = null) {
   _mealTimeAuto = !!auto;
   _mealTimeSetAt = auto ? 0 : Date.now();
   _markTimeChip(auto ? 0 : ago);
+  _renderPlateTime();
   if (dayBefore && dayBefore !== value.slice(0, 10)) loadMealLog();
+  else loadMealUsuals(false);
 }
 
 // Bring a clock-following time up to date. A hand-picked time is left alone
@@ -3214,12 +3226,15 @@ function _snapshotPerServing() {
 function _stepServings(dir) {
   const el = document.getElementById('meal-servings');
   if (!el) return;
-  const v = _mealServings();
+  el.value = _nextServings(_mealServings(), dir);
+  _applyServings();
+}
+
+function _nextServings(v, dir) {
   let next;
   if (dir > 0) next = v < 0.5 ? 0.5 : v < 1 ? 1 : Math.floor(v * 2) / 2 + 0.5;
   else next = v <= 0.5 ? 0.25 : v <= 1 ? 0.5 : Math.ceil(v * 2) / 2 - 0.5;
-  el.value = Math.min(20, Math.max(0.25, next));
-  _applyServings();
+  return Math.min(20, Math.max(0.25, next));
 }
 
 function _applyServings() {
@@ -3260,6 +3275,302 @@ function _resetMealForm() {
   _hideMealSuggest();
   const drawer = document.getElementById('meal-details-drawer');
   if (drawer) drawer.open = false;
+  _syncMealButtons();
+}
+
+// ---------------------------------------------------------------------------
+// Usuals grid + the sitting being built.
+//
+// The grid is what this user normally eats at the time in the When box (hour
+// and weekday, from /api/meals/usuals). A tap puts a food on the sitting; the
+// sitting is saved once, every item at the same time, so the rows land as one
+// eating occasion with one glucose response.
+// ---------------------------------------------------------------------------
+let _plate = [];
+let _plateUser = null;
+let _usuals = { rows: [], habits: null, units: 'mmol/L', at: '' };
+let _usualsMore = false;
+const _USUALS_SHOWN = 6;
+const _USUALS_REFRESH_MIN = 30;
+
+function _plateItemFrom(m, source) {
+  const n = Number(m.servings) > 0 ? Number(m.servings) : 1;
+  const per = {};
+  for (const k of MEAL_MACROS) per[k] = m[k] == null || m[k] === '' ? null : Number(m[k]) / n;
+  const tags = Array.isArray(m.tags) ? m.tags : String(m.tags || '').split(',').map(t => t.trim()).filter(Boolean);
+  const description = String(m.description || '').trim();
+  return { description, short: m.short || _mealShort(description, 38), servings: n, per, tags,
+    source: source || m.source || 'manual', estimate: m.estimate || null };
+}
+
+function _plateIndex(description) {
+  const key = String(description || '').trim().toLowerCase();
+  return _plate.findIndex(p => p.description.toLowerCase() === key);
+}
+
+function _plateAdd(item) {
+  const i = _plateIndex(item.description);
+  if (i >= 0) _plate[i].servings = Math.min(20, _plate[i].servings + item.servings);
+  else _plate.push(item);
+  _plateUser = activeUser;
+  _renderPlate();
+}
+
+function _plateBody(item, eaten_at) {
+  const body = { user: activeUser, eaten_at, description: item.description, source: item.source, servings: item.servings };
+  for (const k of MEAL_MACROS) body[k] = item.per[k] == null ? null : Math.round(item.per[k] * item.servings * 10) / 10;
+  if (item.tags.length) body.tags = item.tags;
+  if (item.estimate) body.estimate = item.estimate;
+  return body;
+}
+
+function _syncMealButtons() {
+  const editing = _mealEditId != null;
+  const save = document.getElementById('meal-save');
+  const add = document.getElementById('meal-add-plate');
+  // With a sitting open there is one way to save: through the sitting.
+  if (save) save.hidden = !editing && _plate.length > 0;
+  if (add) add.hidden = editing;
+}
+
+function _renderPlateTime() {
+  const el = document.getElementById('meal-plate-time');
+  const t = document.getElementById('meal-time')?.value || '';
+  if (!el || !t) return;
+  const today = _localNowInput().slice(0, 10);
+  el.textContent = (t.slice(0, 10) === today ? '' : `${t.slice(0, 10)} `) + t.slice(11, 16);
+}
+
+function _renderPlate() {
+  _syncMealButtons();
+  const box = document.getElementById('meal-plate');
+  if (!box) return;
+  box.hidden = !_plate.length;
+  _markUsualTiles();
+  if (!_plate.length) return;
+  _renderPlateTime();
+  const items = document.getElementById('meal-plate-items');
+  items.innerHTML = _plate.map((p, i) => `<div class="meal-plate-row" data-i="${i}">` +
+    `<span class="meal-plate-name" title="${escapeHtml(p.description)}">${escapeHtml(p.short)}</span>` +
+    `<span class="meal-stepper meal-plate-stepper">` +
+      `<button type="button" class="meal-step-btn" data-act="minus" aria-label="Fewer portions of ${escapeHtml(p.short)}">−</button>` +
+      `<span class="meal-plate-n">${p.servings}</span>` +
+      `<button type="button" class="meal-step-btn" data-act="plus" aria-label="More portions of ${escapeHtml(p.short)}">+</button>` +
+    `</span>` +
+    `<button type="button" class="meal-plate-remove" data-act="remove" aria-label="Remove ${escapeHtml(p.short)}">✕</button></div>`).join('');
+  items.querySelectorAll('button').forEach(btn => btn.addEventListener('click', () => {
+    const i = +btn.closest('.meal-plate-row').dataset.i;
+    const p = _plate[i];
+    if (!p || _mealBusy) return;
+    if (btn.dataset.act === 'remove') _plate.splice(i, 1);
+    else p.servings = _nextServings(p.servings, btn.dataset.act === 'plus' ? 1 : -1);
+    _renderPlate();
+  }));
+  const totals = [['kcal', 'kcal', ''], ['carbs_g', 'carbs', ' g'], ['protein_g', 'protein', ' g'], ['fibre_g', 'fibre', ' g']];
+  document.getElementById('meal-plate-totals').innerHTML = totals.map(([k, label, unit]) => {
+    const known = _plate.filter(p => p.per[k] != null);
+    const sum = known.reduce((a, p) => a + p.per[k] * p.servings, 0);
+    // A total that leaves an item out says so rather than reading low.
+    const value = !known.length ? '–' : `${Math.round(sum)}${unit}${known.length < _plate.length ? '+' : ''}`;
+    return `<div><b>${value}</b><small>${label}</small></div>`;
+  }).join('');
+  const count = document.getElementById('meal-plate-count');
+  if (count) count.textContent = _plate.length > 1 ? ` (${_plate.length})` : '';
+  // What these foods are normally eaten with, one tap away.
+  const withBox = document.getElementById('meal-plate-with');
+  const partners = [];
+  for (const p of _plate) {
+    const row = _usuals.rows.find(u => u.description.toLowerCase() === p.description.toLowerCase());
+    for (const d of row?.with || []) {
+      const u = _usuals.rows.find(x => x.description === d);
+      if (u && _plateIndex(d) < 0 && !partners.includes(u)) partners.push(u);
+    }
+  }
+  withBox.hidden = !partners.length;
+  withBox.innerHTML = partners.length
+    ? `<small class="journal-hint">Usually with:</small>` + partners.map((u, i) =>
+        `<button type="button" class="meal-chip" data-i="${i}">＋ ${escapeHtml(u.short || u.description)}</button>`).join('')
+    : '';
+  withBox.querySelectorAll('.meal-chip').forEach(btn => btn.addEventListener('click', () => {
+    const u = partners[+btn.dataset.i];
+    if (u) _plateAdd(_plateItemFrom(u, 'repeat'));
+  }));
+}
+
+function _markUsualTiles() {
+  document.querySelectorAll('#meal-staples .meal-tile').forEach(tile => {
+    const u = _usuals.rows[+tile.dataset.i];
+    const i = u ? _plateIndex(u.description) : -1;
+    tile.classList.toggle('on-plate', i >= 0);
+    const badge = tile.querySelector('.meal-tile-count');
+    if (badge) badge.textContent = i >= 0 ? `×${_plate[i].servings}` : '';
+  });
+}
+
+function _habitLead(habits) {
+  if (habits.basis === 'weekdays') return 'On weekdays you usually eat around';
+  if (habits.basis === 'weekend') return 'At weekends you usually eat around';
+  return `${habits.weekday}s you usually eat around`;
+}
+
+function _renderUsuals() {
+  const box = document.getElementById('meal-staples');
+  if (!box) return;
+  const { rows, habits, units } = _usuals;
+  if (!rows.length) {
+    box.innerHTML = `<small class="journal-hint">Meals you log show up here, ranked for the time of day, ready to log again in one tap.</small>`;
+    return;
+  }
+  const quickSaveOn = localStorage.getItem('meal-quick-save') === '1';
+  const shown = _usualsMore ? rows : rows.slice(0, _USUALS_SHOWN);
+  const tile = (u, i) => {
+    const bits = [];
+    if (u.kcal != null) bits.push(`${Math.round(u.kcal)} kcal`);
+    if (u.rise != null) bits.push(`rise +${u.rise}`);
+    else if (u.n > 1) bits.push(`${u.n}×`);
+    return `<button type="button" class="meal-tile" data-i="${i}" title="${escapeHtml(u.description)} — usually around ${escapeHtml(u.usual_time)}">` +
+      `<span class="meal-tile-name">${escapeHtml(u.short || u.description)}</span>` +
+      `<small>${escapeHtml(bits.join(' · ') || `around ${u.usual_time}`)}</small>` +
+      `<b class="meal-tile-count"></b></button>`;
+  };
+  const today = habits?.today || [];
+  const habitLine = today.length
+    ? `<div class="meal-habits"><small class="journal-hint">${escapeHtml(_habitLead(habits))}</small>` +
+        today.map(h => `<button type="button" class="meal-habit-time${h.logged ? ' done' : ''}${habits.next && habits.next.slot === h.slot ? ' next' : ''}" data-time="${h.time}" ` +
+          `title="${h.logged ? 'Already logged on this day' : 'Set the time to ' + h.time}">${h.time}${h.logged ? ' ✓' : ''}</button>`).join('') +
+      `</div>`
+    : '';
+  const week = habits?.by_weekday || {};
+  const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const weekRows = dayNames.map((d, w) => (week[w] || []).length
+    ? `<tr><th>${d}</th><td>${week[w].map(e => `${e.time}${e.n > 1 ? `<small> ${e.n}×</small>` : ''}`).join(' · ')}</td></tr>` : '').join('');
+  const weekHtml = weekRows
+    ? `<details class="meal-habit-log"><summary>When you usually eat</summary><table>${weekRows}</table>` +
+        `<small class="journal-hint">From ${habits.sittings} sittings on ${habits.days_logged} logged days. It sharpens as you log.</small></details>`
+    : '';
+  box.innerHTML =
+    `<div class="meal-staples-head">` +
+      `<small class="journal-hint">Your usuals for ${escapeHtml(_usuals.at.slice(11, 16))}</small>` +
+      `<label class="meal-quick-toggle" title="When ticked, tapping a meal logs it straight away instead of adding it to a sitting">` +
+        `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
+      `</label>` +
+    `</div>` +
+    `<div class="meal-tiles">${shown.map(tile).join('')}</div>` +
+    (rows.length > _USUALS_SHOWN ? `<button type="button" class="meal-usuals-more">${_usualsMore ? 'Fewer' : 'More'}</button>` : '') +
+    habitLine + weekHtml;
+  const quickToggle = document.getElementById('meal-quick-save');
+  quickToggle?.addEventListener('change', () => {
+    localStorage.setItem('meal-quick-save', quickToggle.checked ? '1' : '0');
+  });
+  box.querySelector('.meal-usuals-more')?.addEventListener('click', () => { _usualsMore = !_usualsMore; _renderUsuals(); });
+  box.querySelectorAll('.meal-tile').forEach(btn => btn.addEventListener('click', () => {
+    const u = rows[+btn.dataset.i];
+    if (!u || _mealBusy) return;
+    const item = _plateItemFrom(u, 'repeat');
+    // One tap logs it when asked to — unless a sitting is already open.
+    if (document.getElementById('meal-quick-save')?.checked && !_plate.length) saveSitting([item]);
+    else _plateAdd(item);
+  }));
+  box.querySelectorAll('.meal-habit-time').forEach(btn => btn.addEventListener('click', () => {
+    const day = (document.getElementById('meal-time')?.value || _localNowInput()).slice(0, 10);
+    _setMealTime(`${day}T${btn.dataset.time}`, false);
+  }));
+  _markUsualTiles();
+}
+
+// Usuals for the time in the When box. `force` after a change to the log;
+// otherwise only once the time has moved far enough to change the ranking.
+async function loadMealUsuals(force) {
+  if (!document.getElementById('meal-staples')) return;
+  const at = document.getElementById('meal-time')?.value || _localNowInput();
+  if (!force && _usuals.at) {
+    const moved = Math.abs(new Date(at) - new Date(_usuals.at)) / 60000;
+    if (moved < _USUALS_REFRESH_MIN) return;
+  }
+  const user = activeUser;
+  try {
+    const res = await fetch(withUser(`/api/meals/usuals?at=${encodeURIComponent(at)}&limit=12`), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (user !== activeUser) return;
+    _usuals = { rows: data.usuals || [], habits: data.habits || null, units: data.units || 'mmol/L', at };
+    _renderUsuals();
+    if (_plate.length) _renderPlate();
+  } catch (e) {
+    console.error('Usual meals load failed:', e);
+  }
+}
+
+// The item in the form, moved onto the sitting.
+function _addFormToPlate() {
+  const description = document.getElementById('meal-desc').value.trim();
+  if (!description) { _mealStatus('Type what you ate first, or tap one of your usuals.', { kind: 'error' }); return false; }
+  // A bare link is not a food yet: read the page first.
+  if (/^https?:\/\/\S+$/i.test(description) && !_mealEstimate) { estimateMealFromText(); return false; }
+  const m = { description, servings: _mealServings(), estimate: _mealEstimate,
+    tags: document.getElementById('meal-tags').value };
+  for (const k of MEAL_MACROS) {
+    const v = document.getElementById(`meal-${k}`).value;
+    m[k] = v === '' ? null : Number(v);
+  }
+  _plateAdd(_plateItemFrom(m, _mealSource));
+  const t = document.getElementById('meal-time').value;
+  const auto = _mealTimeAuto;
+  _resetMealForm();
+  if (!auto) _setMealTime(t, false);
+  _mealStatus(`Added "${_mealShort(description, 40)}" to this sitting.`, { kind: 'ok', top: true });
+  return true;
+}
+
+// Save every item of the sitting at one time. `direct` saves those items
+// without going through the sitting (1-tap save).
+async function saveSitting(direct = null) {
+  if (_mealBusy) return;
+  if (!direct && _mealEditId == null && document.getElementById('meal-desc').value.trim()) {
+    if (!_addFormToPlate()) return;
+  }
+  const items = direct || _plate.slice();
+  if (!items.length) return;
+  if (_mealTimeAuto) _setMealTime(_localNowInput(), true);
+  const eaten_at = document.getElementById('meal-time').value;
+  const day = eaten_at.slice(0, 10);
+  const saved = [];
+  let failed = null;
+  _setMealBusy(true, 'meal-plate-save', 'Saving…');
+  _mealStatus('Saving…', { top: true });
+  try {
+    for (const it of items) saved.push((await _postMeal(_plateBody(it, eaten_at))).id);
+  } catch (e) {
+    failed = e;
+  } finally {
+    _setMealBusy(false);
+  }
+  // Whatever did not save stays on the sitting.
+  if (!direct) _plate = items.slice(saved.length);
+  else if (failed) for (const it of items.slice(saved.length)) _plateAdd(it);
+  _renderPlate();
+  const what = items.length === 1 ? `"${_mealShort(items[0].description, 40)}"` : `${items.length} items`;
+  if (failed) {
+    _mealStatus(`Saved ${saved.length} of ${items.length}: ${_mealFailText(failed)}. The rest is still on the sitting — try again.`, { kind: 'error', top: true });
+  } else {
+    _mealStatus(`Saved ${what} at ${eaten_at.slice(11, 16)}.`, { kind: 'ok', top: true, action: { label: 'Undo', fn: async () => {
+      try {
+        for (const id of saved) {
+          const r = await fetch(withUser(`/api/meals/${id}`), { method: 'DELETE' });
+          if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
+        }
+        // Back on the sitting, so a wrong time or portion is one fix away.
+        _setMealTime(eaten_at, false);
+        for (const it of items) if (_plateIndex(it.description) < 0) _plate.push(it);
+        _renderPlate();
+        _mealStatus('Removed — it is back on the sitting to fix or drop.', { kind: 'ok', top: true });
+      } catch (e) {
+        _mealStatus(`Undo failed: ${_mealFailText(e)}.`, { kind: 'error', top: true });
+      }
+      _afterMealChange(day);
+    } } });
+  }
+  if (saved.length) _afterMealChange(day);
 }
 
 async function loadMealLog() {
@@ -3272,46 +3583,8 @@ async function loadMealLog() {
     const res = await fetch(withUser(`/api/meals?start=${day}&end=${day}`), { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    const staples = document.getElementById('meal-staples');
-    const stapleRows = data.staples || [];
-    const quickSaveOn = localStorage.getItem('meal-quick-save') === '1';
-    // One scrollable line of short chips: these used to be whole sentences
-    // wrapped over half the card.
-    staples.innerHTML = stapleRows.length
-      ? `<div class="meal-staples-head">` +
-          `<small class="journal-hint">Quick re-log</small>` +
-          `<label class="meal-quick-toggle" title="When ticked, tapping a meal chip logs it right now in one tap">` +
-            `<input type="checkbox" id="meal-quick-save"${quickSaveOn ? ' checked' : ''}> 1-tap save` +
-          `</label>` +
-        `</div>` +
-        `<div class="meal-staples-strip">` +
-        stapleRows.map((s, i) =>
-          `<button type="button" class="meal-chip" data-i="${i}" title="${escapeHtml(s.description)}">` +
-            `<span>${escapeHtml(s.short || s.description)}</span>` +
-            `${s.n > 1 ? `<small>${s.n}×</small>` : ''}</button>`).join('') +
-        `</div>`
-      : '';
-    const quickToggle = document.getElementById('meal-quick-save');
-    if (quickToggle) {
-      quickToggle.addEventListener('change', () => {
-        localStorage.setItem('meal-quick-save', quickToggle.checked ? '1' : '0');
-      });
-    }
-    staples.querySelectorAll('.meal-chip').forEach(btn => btn.addEventListener('click', () => {
-      const staple = stapleRows[+btn.dataset.i];
-      if (!staple) return;
-      _mealEditId = null;
-      const cancelBtn = document.getElementById('meal-cancel');
-      if (cancelBtn) cancelBtn.hidden = true;
-      if (document.getElementById('meal-quick-save')?.checked) {
-        if (_mealBusy) return;
-        _fillMealForm(staple, 'repeat');
-        saveMeal();
-      } else {
-        _fillMealForm(staple, 'repeat');
-        _mealStatus('Filled from a recent meal — check the time and save.');
-      }
-    }));
+    if (_plateUser !== activeUser) { _plate = []; _plateUser = activeUser; _renderPlate(); }
+    loadMealUsuals(true);
     const mealUnit = data.units || 'mmol/L';
     list.innerHTML = (data.meals || []).length
       ? data.meals.map(m => `<div class="meal-item" data-id="${m.id}">` +
@@ -3328,6 +3601,7 @@ async function loadMealLog() {
         _resetMealForm();
         _mealEditId = meal.id;
         _mealEditOriginal = meal;
+        _syncMealButtons();
         document.getElementById('meal-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         _setMealTime(meal.eaten_at.slice(0, 16), false);
         _fillMealForm(meal, meal.source);
@@ -3649,6 +3923,7 @@ async function scanBarcodePhoto(file) {
   timeBox.addEventListener('change', () => {
     // Picked by hand: stop following the clock.
     _mealTimeAuto = false; _mealTimeSetAt = Date.now(); _markTimeChip(null);
+    _renderPlateTime();
     loadMealLog();
   });
   document.querySelectorAll('#meal-time-chips .meal-time-chip').forEach(btn => btn.addEventListener('click', () => {
@@ -3663,6 +3938,14 @@ async function scanBarcodePhoto(file) {
   document.getElementById('meal-servings-minus')?.addEventListener('click', () => _stepServings(-1));
   document.getElementById('meal-servings-plus')?.addEventListener('click', () => _stepServings(1));
   document.getElementById('meal-save').addEventListener('click', saveMeal);
+  document.getElementById('meal-add-plate')?.addEventListener('click', () => { if (!_mealBusy) _addFormToPlate(); });
+  document.getElementById('meal-plate-save')?.addEventListener('click', () => saveSitting());
+  document.getElementById('meal-plate-clear')?.addEventListener('click', () => {
+    if (_mealBusy) return;
+    _plate = [];
+    _renderPlate();
+    _mealStatus('');
+  });
   document.getElementById('meal-cancel').addEventListener('click', () => { _resetMealForm(); _mealStatus(''); });
   const camPhoto = document.getElementById('meal-photo-camera');
   document.getElementById('meal-photo-camera-btn')?.addEventListener('click', () => camPhoto?.click());

@@ -204,6 +204,8 @@
     'Fibre (g)': '膳食纤维（克）', 'kcal': '千卡', 'Tags': '标签', 'Look up': '查询', 'Scan barcode': '扫描条形码',
     'Barcode': '条形码', 'grams': '克', 'Save meal': '保存这一餐', 'Cancel edit': '取消编辑',
     'Quick re-log:': '快速重复记录：', '1-tap save': '一键保存',
+    'This sitting': '这一餐', 'Save sitting': '保存这一餐', '＋ Add to sitting': '＋ 加入这一餐',
+    'Usually with:': '通常搭配：', 'When you usually eat': '你通常的用餐时间', 'Fewer': '收起',
     'e.g. Skyr, kefir & granola — typing a quick hint before Camera/Gallery improves photo estimates':
       '例如：冰岛酸奶、开菲尔和格兰诺拉 — 拍照/选图前先输入简短提示，可提高照片估算准确度',
     'e.g. wholegrain, fruit': '例如：全谷物、水果',

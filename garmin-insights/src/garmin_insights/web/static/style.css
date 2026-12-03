@@ -2596,6 +2596,39 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-suggest-macros { font-size: 0.74rem; color: var(--muted); }
 .meal-quick-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.74rem; color: var(--muted); cursor: pointer; user-select: none; white-space: nowrap; }
 .meal-quick-toggle input { accent-color: var(--accent, var(--green)); margin: 0; }
+.meal-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.meal-tile { position: relative; display: flex; flex-direction: column; gap: 3px; min-height: 58px; text-align: left; border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: var(--radius-sm); padding: 9px 11px; font: inherit; font-size: 0.84rem; line-height: 1.25; cursor: pointer; }
+.meal-tile:hover { border-color: var(--accent); }
+.meal-tile.on-plate { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.meal-tile-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-right: 22px; }
+.meal-tile small { color: var(--muted); font-size: 0.74rem; }
+.meal-tile-count { position: absolute; top: 7px; right: 9px; font-size: 0.74rem; font-weight: 600; color: var(--accent); }
+.meal-usuals-more { margin-top: 6px; border: none; background: none; color: var(--muted); font: inherit; font-size: 0.78rem; cursor: pointer; padding: 6px 2px; text-decoration: underline; }
+.meal-habits { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.meal-habit-time { border: 1px solid var(--border); background: none; color: var(--text); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 0.76rem; font-variant-numeric: tabular-nums; cursor: pointer; }
+.meal-habit-time.done { color: var(--muted); }
+.meal-habit-time.next { border-color: var(--accent); }
+.meal-habit-log { margin-top: 6px; font-size: 0.78rem; color: var(--muted); }
+.meal-habit-log summary { cursor: pointer; padding: 4px 0; }
+.meal-habit-log table { border-collapse: collapse; margin: 4px 0 6px; }
+.meal-habit-log th { text-align: left; font-weight: 500; padding: 2px 12px 2px 0; color: var(--text); }
+.meal-habit-log td { padding: 2px 0; font-variant-numeric: tabular-nums; }
+.meal-plate { border: 1px solid var(--accent); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 10px; }
+.meal-plate-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: 0.9rem; }
+.meal-plate-time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.82rem; }
+.meal-plate-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 0.86rem; }
+.meal-plate-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meal-plate-stepper { flex: 0 0 auto; width: auto; }
+.meal-plate-stepper .meal-step-btn { min-width: 36px; min-height: 34px; }
+.meal-plate-n { min-width: 38px; display: inline-flex; align-items: center; justify-content: center; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.meal-plate-remove { flex: 0 0 auto; border: none; background: none; color: var(--muted); cursor: pointer; font-size: 0.9rem; min-width: 34px; min-height: 34px; }
+.meal-plate-remove:hover { color: var(--text); }
+.meal-plate-totals { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; margin: 10px 0 8px; }
+.meal-plate-totals b { display: block; font-size: 0.95rem; font-variant-numeric: tabular-nums; }
+.meal-plate-totals small { color: var(--muted); font-size: 0.72rem; }
+.meal-plate-with { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.meal-top-status { display: block; margin-bottom: 10px; }
+.meal-top-status:empty { display: none; }
 .meal-chip { border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; line-height: 1.25; cursor: pointer; }
 .meal-chip:hover { border-color: var(--accent); }
 .meal-chip small { color: var(--muted); margin-left: 4px; }
@@ -2895,6 +2928,11 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   .meal-chip, .meal-time-chip { min-height: 40px; padding: 8px 14px; font-size: 0.84rem; }
   .meal-item button, .meal-status-action { min-height: 44px; padding: 8px 14px; }
   .meal-stepper { width: 100%; }
+  .meal-plate-stepper { width: auto; }
+  .meal-plate-stepper .meal-step-btn, .meal-plate-remove { min-width: 44px; min-height: 44px; }
+  .meal-tiles { grid-template-columns: 1fr 1fr; }
+  .meal-tile { min-height: 64px; }
+  .meal-habit-time { min-height: 36px; padding: 6px 12px; }
   .meal-stepper input { flex: 1 1 auto; width: auto; }
   .meal-step-btn { min-width: 56px; min-height: 44px; }
   .meal-time-chips { order: 0; flex: none; }
