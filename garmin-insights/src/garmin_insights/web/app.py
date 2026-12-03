@@ -1385,6 +1385,64 @@ async def meals_suggest(
     return {"query": q, "suggestions": rows}
 
 
+_usual_rise_cache: dict[str, tuple[float, dict[str, float]]] = {}
+_USUAL_RISE_TTL = 600
+
+
+def _usual_rises(db: str, user: str) -> dict[str, float]:
+    """``{food_key: median clean rise (mmol/L)}`` over 60 days, cached 10 min."""
+    from garmin_insights.insights import meals
+
+    hit = _usual_rise_cache.get(user)
+    if hit and time.time() - hit[0] < _USUAL_RISE_TTL:
+        return hit[1]
+    end = datetime.now().strftime("%Y-%m-%d")
+    start = (datetime.now() - timedelta(days=60)).strftime("%Y-%m-%d")
+    out: dict[str, float] = {}
+    try:
+        result = meals.analyse(db, start, end)
+        if result.get("glucose_available"):
+            for f in meals.food_summary(result.get("occasions") or []):
+                out[meals.food_key(f["description"])] = f["median_rise_mmol"]
+    except Exception:
+        logger.exception("Usual-meal rises failed")
+    _usual_rise_cache[user] = (time.time(), out)
+    return out
+
+
+@app.get("/api/meals/usuals")
+async def meals_usuals(
+    user: str = Query(default="default"),
+    at: str | None = Query(default=None),
+    limit: int = Query(default=8, ge=1, le=24),
+):
+    """What this user usually eats at local time ``at`` (default now), ranked,
+    plus the habit log it is drawn from: usual sitting times per weekday.
+
+    Read straight from the meal log — no model call. Backs the meal form's
+    usuals grid, which follows the form's **When** box.
+    """
+    from garmin_insights.insights import eating_habits, glucose, meals
+
+    bundle = await _require_user(user)
+    db = bundle.agent._repo.db_path
+    units = _user_glucose_units(bundle.agent._settings)
+    loop = asyncio.get_event_loop()
+    try:
+        usuals = await loop.run_in_executor(None, eating_habits.usual_meals, db, at, limit)
+        habits = await loop.run_in_executor(None, eating_habits.eating_habits, db, at)
+        rises = await loop.run_in_executor(None, _usual_rises, db, user)
+    except Exception as ex:
+        logger.exception("Usual meals failed")
+        raise HTTPException(status_code=500, detail=str(ex))
+    factor = 18.016 if units == "mg/dL" else 1.0
+    for u in usuals:
+        rise = rises.get(meals.food_key(u["description"]))
+        if rise is not None:
+            u["rise"] = round(rise * factor, 0 if factor > 1 else 1)
+    return {"usuals": usuals, "habits": habits, "units": units}
+
+
 @app.post("/api/meals/estimate-text")
 async def meals_estimate_text(req: MealTextEstimateRequest):
     """Macro estimate from a typed description — no photo needed.

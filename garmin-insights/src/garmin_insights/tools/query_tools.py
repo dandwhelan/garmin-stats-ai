@@ -614,6 +614,25 @@ class QueryToolHandler:
             for it in m.get("items") or []:
                 it.pop("id", None)
         result = glucose.convert_meals_payload(result, self._glucose_units)
+        try:
+            from garmin_insights.insights import eating_habits
+
+            habits = eating_habits.eating_habits(self._repo.db_path)
+            if habits["sittings"]:
+                names = eating_habits.WEEKDAYS
+                result["eating_habits"] = {
+                    "days_logged": habits["days_logged"],
+                    "usual_times_by_weekday": {
+                        names[int(w)]: [f"{e['slot']} ~{e['time']} ({e['n']}x)" for e in entries]
+                        for w, entries in habits["by_weekday"].items()
+                    },
+                    "usual_now": [
+                        f"{u['description']} ({u['n']}x, ~{u['usual_time']})"
+                        for u in eating_habits.usual_meals(self._repo.db_path, limit=5)
+                    ],
+                }
+        except Exception as e:
+            logger.warning("eating habits failed: %s", e)
         return json.dumps(_round_floats(result), default=str)
 
     def get_day_answers(
@@ -2242,7 +2261,10 @@ def get_all_tools_anthropic(handler: QueryToolHandler) -> list[dict]:
                 "description medians; only reliable=true (3+ clean servings) "
                 "supports a food-level conclusion, because the same meal varies a "
                 "lot day to day. 'unlogged_rises' are daytime glucose rises with no "
-                "meal logged (possible missed log). Defaults to the last 14 days."
+                "meal logged (possible missed log). 'eating_habits' is when this "
+                "user normally eats (usual clock time per weekday and part of the "
+                "day, from up to 180 days of logs) and what they usually log at "
+                "this hour. Defaults to the last 14 days."
             ),
             "input_schema": {
                 "type": "object",
