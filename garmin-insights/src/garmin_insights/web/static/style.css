@@ -2716,6 +2716,10 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
 .meal-kv small { display: block; color: var(--muted); font-size: 0.72rem; }
 .meal-kv b { color: var(--text); }
 .meal-kv.sig { background: var(--accent-soft); border-color: transparent; }
+.meal-kv.thin { opacity: 0.6; }
+.meal-ctx { display: block; color: var(--muted); font-size: 0.74rem; white-space: normal; }
+.meal-factor-group { margin-bottom: 6px; }
+.meal-factor-title { display: block; color: var(--muted); font-size: 0.78rem; margin-bottom: 4px; }
 .meal-kv.good { background: var(--good-soft); border-color: transparent; }
 .meal-kv.good b { color: var(--green); }
 .meal-kv.warn { background: var(--warn-soft); border-color: transparent; }

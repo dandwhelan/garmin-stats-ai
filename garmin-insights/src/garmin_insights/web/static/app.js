@@ -2445,6 +2445,38 @@ function renderMealTimeOfDay(timeOfDay, foods, unit) {
   return true;
 }
 
+// What a rise depends on besides carb grams: where the carbs come from, how
+// long since the last meal, the glucose the meal started from, and how much
+// protein came with it. Medians of clean meals; a group under 3 meals is faint.
+function renderMealFactors(factors, unit) {
+  const el = document.getElementById('meal-factors');
+  if (!el) return false;
+  const groups = [
+    ['Where the carbs come from', factors?.carb_source],
+    ['Time since the last meal', factors?.gap],
+    ['Glucose before eating', (factors?.start_glucose || []).map(g => ({
+      ...g,
+      label: g.lo_mmol == null ? `Started under ${_gluNum(g.hi_mmol, unit)}`
+        : g.hi_mmol == null ? `Started at ${_gluNum(g.lo_mmol, unit)} or more`
+        : `Started at ${_gluNum(g.lo_mmol, unit)}–${_gluNum(g.hi_mmol, unit)}`,
+    }))],
+    ['Carbs against protein', factors?.carbs_per_protein],
+  ].filter(([, rows]) => rows && rows.length);
+  if (!factors?.available || !groups.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return false;
+  }
+  el.hidden = false;
+  const kv = g => `<div class="meal-kv${g.reliable ? '' : ' thin'}" title="${g.n} clean meal${g.n === 1 ? '' : 's'}${g.reliable ? '' : ' — too few to trust yet'}">` +
+    `<small>${escapeHtml(g.label)}</small>` +
+    `<b>+${_gluNum(g.median_rise_mmol, unit)} ${escapeHtml(unit)} (${g.n}×)</b>` +
+    `<small>peak ${_gluNum(g.median_peak_mmol, unit)}</small></div>`;
+  el.innerHTML = `<h3>What your rises depend on <span class="meal-subblock-meta">typical rise per group · ${factors.clean_meals} clean meals · faint = fewer than 3</span></h3>` +
+    groups.map(([title, rows]) => `<div class="meal-factor-group"><small class="meal-factor-title">${title}</small><div class="meal-kv-row">${rows.map(kv).join('')}</div></div>`).join('');
+  return true;
+}
+
 function renderLateMealSleep(lateMeals) {
   const el = document.getElementById('meal-late-sleep');
   if (!el) return false;
@@ -2668,11 +2700,12 @@ function renderMealResponses(data, insights = null) {
 
   const hasSlug = renderMealSluggishness(data?.sluggishness, unit);
   const hasTod = renderMealTimeOfDay(data?.time_of_day, data?.foods, unit);
+  const hasFactors = renderMealFactors(data?.factors, unit);
   const hasLate = renderLateMealSleep(insights?.late_meals);
   const hasSugg = renderMealSuggestions(insights?.suggestions, insights?.model, unit);
   const hasCycle = renderGlucoseCycle(insights?.cycle, unit);
 
-  if (!withResp.length && !hasSlug && !hasTod && !hasLate && !hasSugg && !hasCycle) {
+  if (!withResp.length && !hasSlug && !hasTod && !hasFactors && !hasLate && !hasSugg && !hasCycle) {
     section.style.display = 'none';
     return;
   }
@@ -2695,8 +2728,14 @@ function renderMealResponses(data, insights = null) {
       const iauc = isMgdl
         ? (r.iauc_mgdl_h ?? (r.iauc_mmol_h != null ? Math.round(r.iauc_mmol_h * _MMOL_TO_MGDL) : '–'))
         : (r.iauc_mmol_h ?? '–');
+      // The context a carb count misses, under the meal's name.
+      const ctx = [];
+      if (r.baseline_mmol != null) ctx.push(`started ${_gluNum(r.baseline_mmol, unit, r.baseline_mgdl)}`);
+      if (m.hours_since_meal != null) ctx.push(`${m.hours_since_meal} h after last meal`);
+      if (m.carbs_per_protein != null) ctx.push(`${m.carbs_per_protein} g carbs per g protein`);
+      if ((m.carb_sources || []).length) ctx.push(m.carb_sources.join(', '));
       return `<tr><td>${escapeHtml(m.eaten_at.slice(5, 16).replace('T', ' '))}</td>` +
-        `<td class="meal-name">${escapeHtml(String(m.description))}</td>` +
+        `<td class="meal-name">${escapeHtml(String(m.description))}${ctx.length ? `<small class="meal-ctx">${escapeHtml(ctx.join(' · '))}</small>` : ''}</td>` +
         `<td>${m.carbs_g ?? '–'}</td><td>+${rise}</td><td>${r.time_to_peak_min}′</td>` +
         `<td>${iauc}</td><td>${dipVal != null ? (dipVal > 0 ? '−' + dipVal : '0') : '–'}</td>` +
         `<td class="meal-flags${(r.flags || []).some(f => MEAL_FLAGS_UNTRUSTED.has(f)) ? ' untrusted' : ''}">${escapeHtml(_mealFlagText(r.flags))}</td></tr>`;
