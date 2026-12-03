@@ -71,6 +71,17 @@ STRAIN_HRV_DROP = 0.12 # ...and overnight HRV down by this fraction, together
 BASELINE_NIGHTS = 28
 MAX_NOTE = 500
 MEAL_BEFORE_RISE_MIN = 10   # prefilled eating time for a rise with no meal logged
+WAKE_TOLERANCE_MIN = 15     # a glucose moment this soon after waking still counts as "asleep"
+SECOND_WAVE_MIN = 120       # a rise this long after a logged sitting is that meal's second wave
+REBOUND_FROM_MMOL = 4.2     # a rise starting below this, straight after a low, is the recovery
+REBOUND_WITHIN_MIN = 60
+LOW_BRIDGE_MIN = 45         # dips this close together are shown as one low
+LATE_MEAL_MIN_KCAL = 150    # below both of these a late "meal" is a herbal tea,
+LATE_MEAL_MIN_CARBS = 15    # not a reason for a rough night
+# A low during sleep cannot be answered with "how did you feel": the useful
+# question is whether the arm was lain on (7 of the first 10 such answers were).
+ASLEEP_LOW_QUESTION = "Were you lying on that arm?"
+ASLEEP_LOW_CHOICES = ["Lying on the sensor", "Felt shaky / hungry", "Not sure"]
 
 CHOICES = {
     "stress": ["Work", "Family", "Commute / driving", "Caffeine", "Social", "Worry", "Not sure"],
@@ -313,7 +324,10 @@ def load_range(db_path: str, start: str, end: str) -> dict[str, Any]:
         "steps": meals._steps_series(db_path, start, end),
         "glucose": _glucose_frame(db_path, start, end),
         "activities": _activities(db_path, start, end),
-        "meals": meals.get_meals(db_path, start, end),
+        # One day of lead-in: last night's dinner belongs to the day before,
+        # and the "late meal" check for a rough night needs to see it.
+        "meals": meals.get_meals(
+            db_path, (datetime.fromisoformat(start) - timedelta(days=1)).strftime("%Y-%m-%d"), end),
         "sleep": _sleep_nights(db_path, start, end),
         "awake": _awake_segments(db_path, start, end),
         "lifestyle": _lifestyle(db_path, start, end),
@@ -353,9 +367,11 @@ def _activity_mask(index: pd.Index, acts: list[dict[str, Any]], pad_after_min: i
     return hit
 
 
-def _asleep_mask(index: pd.Index, day: str, data: dict[str, Any]):
+def _asleep_mask(index: pd.Index, day: str, data: dict[str, Any], pad_end_min: int = 0):
     """True while asleep — last night and tonight. Night-time stress and HR are
-    judged as a whole by the restless-night check instead."""
+    judged as a whole by the restless-night check instead. ``pad_end_min``
+    stretches each night past the recorded wake time (the watch and the
+    glucose curve do not agree to the minute)."""
     import numpy as np
 
     hit = np.zeros(len(index), dtype=bool)
@@ -365,7 +381,8 @@ def _asleep_mask(index: pd.Index, day: str, data: dict[str, Any]):
     nxt = (datetime.fromisoformat(day) + timedelta(days=1)).strftime("%Y-%m-%d")
     for d in (day, nxt):
         if d in sl.index and pd.notna(sl.loc[d, "sleep_start"]) and pd.notna(sl.loc[d, "sleep_end"]):
-            hit |= np.asarray((index >= sl.loc[d, "sleep_start"]) & (index <= sl.loc[d, "sleep_end"]))
+            hit |= np.asarray((index >= sl.loc[d, "sleep_start"])
+                              & (index <= sl.loc[d, "sleep_end"] + pd.Timedelta(minutes=pad_end_min)))
     return hit
 
 
@@ -479,15 +496,19 @@ def _hr_moments(day: str, data: dict[str, Any], resting_hr: float | None) -> lis
     return out
 
 
-def _glucose_curve(day: str, data: dict[str, Any]) -> tuple[pd.Series, pd.Series]:
-    """5-min median curve for the day (compression lows dropped) and a matching
-    ``early`` flag (first sensor day)."""
+def _glucose_curve(day: str, data: dict[str, Any], keep_artefacts: bool = False,
+                   ) -> tuple[pd.Series, pd.Series]:
+    """5-min median curve for the day (sensor-pressure lows dropped, detected
+    or user-flagged) and a matching ``early`` flag (first sensor day).
+    ``keep_artefacts`` leaves those lows in — the curve as the sensor drew it,
+    used to keep them on the timeline as explained moments."""
     g = data["glucose"]
     if g is None or g.empty:
         return pd.Series(dtype=float), pd.Series(dtype=bool)
-    g = g[~g["compression_low"].astype(bool)]
-    if "user_artefact" in g:
-        g = g[~g["user_artefact"].astype(bool)]
+    if not keep_artefacts:
+        g = g[~g["compression_low"].astype(bool)]
+        if "user_artefact" in g:
+            g = g[~g["user_artefact"].astype(bool)]
     t0 = pd.Timestamp(day)
     g = g[(g["local"] >= t0 - pd.Timedelta(hours=1)) & (g["local"] < t0 + pd.Timedelta(days=1))]
     if g.empty:
@@ -498,6 +519,40 @@ def _glucose_curve(day: str, data: dict[str, Any]) -> tuple[pd.Series, pd.Series
     return curve, early.reindex(curve.index).fillna(False).astype(bool)
 
 
+def _artefact_buckets(day: str, data: dict[str, Any], col: str) -> pd.DatetimeIndex:
+    """The 5-minute buckets of ``day`` holding a reading flagged in ``col``
+    (``user_artefact`` or ``compression_low``)."""
+    g = data["glucose"]
+    if g is None or g.empty or col not in g:
+        return pd.DatetimeIndex([])
+    t0 = pd.Timestamp(day)
+    g = g[g[col].astype(bool) & (g["local"] >= t0 - pd.Timedelta(hours=1))
+          & (g["local"] < t0 + pd.Timedelta(days=1))]
+    return pd.DatetimeIndex(g["local"].dt.floor("5min").unique())
+
+
+def _rises(curve: pd.Series) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """(lowest point before the climb, peak) for every rise of RISE_MMOL or more."""
+    out = []
+    roll_min = curve.rolling("60min").min()
+    for a, b in _runs((curve - roll_min) >= RISE_MMOL, max_gap_min=15):
+        seg = curve[(curve.index >= a) & (curve.index <= b + pd.Timedelta(minutes=30))]
+        base_win = curve[(curve.index >= a - pd.Timedelta(minutes=60)) & (curve.index <= a)]
+        # The last low point before the climb (a flat baseline has many).
+        out.append((base_win[base_win <= base_win.min() + 1e-9].index[-1], seg.idxmax()))
+    return out
+
+
+def _sitting_before(meal_list: list[dict[str, Any]], t: pd.Timestamp, within_min: int) -> dict[str, Any] | None:
+    """The latest logged row eaten in the ``within_min`` before ``t``."""
+    best = None
+    for m in meal_list:
+        mt = pd.Timestamp(m["eaten_at"])
+        if t - pd.Timedelta(minutes=within_min) <= mt <= t and (best is None or mt > pd.Timestamp(best["eaten_at"])):
+            best = m
+    return best
+
+
 def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
     curve, early = _glucose_curve(day, data)
     if curve.empty:
@@ -505,22 +560,13 @@ def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
     t0 = pd.Timestamp(day)
     out = []
     acts, meal_list = data["activities"], data["meals"]
+    said = _artefact_buckets(day, data, "user_artefact")
+    auto = _artefact_buckets(day, data, "compression_low")
+    art = said.union(auto)
+    raw = _glucose_curve(day, data, keep_artefacts=True)[0] if len(art) else curve
 
-    # Rises: value minus the lowest point in the hour before.
-    roll_min = curve.rolling("60min").min()
-    rising = (curve - roll_min) >= RISE_MMOL
-    for a, b in _runs(rising, max_gap_min=15):
-        seg = curve[(curve.index >= a) & (curve.index <= b + pd.Timedelta(minutes=30))]
-        peak_t = seg.idxmax()
-        base_win = curve[(curve.index >= a - pd.Timedelta(minutes=60)) & (curve.index <= a)]
-        # The last low point before the climb (a flat baseline has many).
-        base_t = base_win[base_win <= base_win.min() + 1e-9].index[-1]
-        if peak_t < t0:
-            continue
-        lo, hi = float(curve[base_t]), float(curve[peak_t])
-        meal = next((m for m in meal_list
-                     if base_t - pd.Timedelta(minutes=30) <= pd.Timestamp(m["eaten_at"]) <= peak_t), None)
-        item = {
+    def rise_item(base_t, peak_t, lo, hi):
+        return {
             "kind": "glucose_rise", "start": base_t, "end": peak_t, "icon": "droplet", "tone": "warn",
             "title": f"Glucose {lo:.1f} → {hi:.1f}",
             "label": f"Glucose rise to {hi:.1f}",
@@ -528,7 +574,19 @@ def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
             "rise": round(hi - lo, 1), "peak": round(hi, 1),
             "early_sensor": bool(early.get(peak_t, False)),
         }
-        if _asleep_mask(pd.DatetimeIndex([base_t, peak_t]), day, data).all():
+
+    # Rises: value minus the lowest point in the hour before.
+    clean_peaks = []
+    for base_t, peak_t in _rises(curve):
+        if peak_t < t0:
+            continue
+        clean_peaks.append(peak_t)
+        lo, hi = float(curve[base_t]), float(curve[peak_t])
+        meal = next((m for m in meal_list
+                     if base_t - pd.Timedelta(minutes=30) <= pd.Timestamp(m["eaten_at"]) <= peak_t), None)
+        item = rise_item(base_t, peak_t, lo, hi)
+        before = curve[(curve.index >= base_t - pd.Timedelta(minutes=REBOUND_WITHIN_MIN)) & (curve.index <= base_t)]
+        if _asleep_mask(pd.DatetimeIndex([base_t, peak_t]), day, data, WAKE_TOLERANCE_MIN).all():
             # Asleep for the whole climb: there is no answer to give, and
             # overnight rises were the biggest source of "Not sure".
             item["explained_by"] = "asleep"
@@ -536,6 +594,11 @@ def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
             item["detail"] += " · while asleep"
         elif meal:
             item["meal_id"] = meal["id"]
+        elif lo < REBOUND_FROM_MMOL and float(before.min()) < LOW_MMOL:
+            # Climbing back out of a low is the low ending, not a new event.
+            item["explained_by"] = "rebound"
+            item["tone"] = "neutral"
+            item["detail"] += " · coming back up from a low"
         else:
             # Nothing logged for this rise: offer to log one, timed just
             # before the climb started (where the detector looks for it).
@@ -543,17 +606,55 @@ def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
             item["meal_at"] = eaten.strftime("%Y-%m-%dT%H:%M")
             if _in_activity(peak_t, acts, pad_after_min=0):
                 item["explained_by"] = "activity"
+            else:
+                # A meal in the two hours before may still be arriving (fat
+                # and protein slow it down). Said, not assumed: two of the
+                # first three such rises turned out to be something eaten.
+                earlier = _sitting_before(meal_list, base_t, SECOND_WAVE_MIN)
+                if earlier:
+                    mins = (base_t - pd.Timestamp(earlier["eaten_at"])).total_seconds() / 60
+                    item["second_wave_of"] = earlier["id"]
+                    item["detail"] += (f" · {_duration_text(mins)} after {_short(earlier['description'], 32)}"
+                                       " — may be that meal still arriving")
         out.append(item)
 
-    # Lows.
-    for a, b in _runs(curve < LOW_MMOL, max_gap_min=45):
+    # Lows are found on the curve as the sensor drew it, so a moment keeps its
+    # time (and its answer) whatever is later excluded from the numbers. A low
+    # whose readings are ALL flagged as sensor pressure — by the user or by the
+    # detector — is shown as explained; without this an answered low vanished
+    # from the day along with its answer and the way to undo it.
+    pressure: list[tuple[pd.Timestamp, pd.Timestamp]] = []
+    for a, b in _runs(raw < LOW_MMOL, max_gap_min=LOW_BRIDGE_MIN):
         if b < t0:
             continue
-        seg = curve[(curve.index >= a) & (curve.index <= b)]
+        seg = raw[(raw.index >= a) & (raw.index <= b)]
         dur = (b - a).total_seconds() / 60 + 5
         if dur < LOW_MIN_MIN:
             continue
-        low = float(seg.min())
+        low_idx = seg.index[seg.to_numpy() < LOW_MMOL]
+        flagged = low_idx.isin(art)
+        if len(low_idx) and flagged.all():
+            pressure.append((a, b))
+            item = {
+                "kind": "glucose_low", "start": a, "end": b, "icon": "arrow-down", "tone": "neutral",
+                "title": f"Glucose down to {float(seg.min()):.1f} — sensor pressure",
+                "label": f"Glucose low {float(seg.min()):.1f}",
+                "low": round(float(seg.min()), 1), "early_sensor": False, "sensor_pressure": True,
+            }
+            if low_idx.isin(said).any():
+                # Still asked, so the answer shows and can be changed.
+                item["detail"] = "Left out of the day's glucose numbers because you said the sensor was lain on"
+            else:
+                item["explained_by"] = "compression"
+                item["detail"] = ("A fast overnight drop and recovery — the sensor being lain on. "
+                                  "Left out of the day's glucose numbers")
+            out.append(item)
+            continue
+        # What still counts: the part no flag covers.
+        if flagged.any():
+            pressure.append((a, b))
+        counted = seg[~seg.index.isin(art)] if flagged.any() else seg
+        low = float(counted.min())
         ctx = []
         if _in_activity(a, acts, pad_after_min=30):
             ctx.append("during or just after activity")
@@ -565,6 +666,12 @@ def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
         is_early = bool(early[(early.index >= a) & (early.index <= b)].any())
         if is_early:
             ctx.append("sensor's first day — readings can run low")
+        asleep = bool(_asleep_mask(pd.DatetimeIndex([a]), day, data, WAKE_TOLERANCE_MIN).all())
+        if asleep:
+            ctx.append("while asleep")
+        if flagged.any():
+            ctx.append(f"the sharpest part ({_duration_text(int(flagged.sum()) * 5)}) looks like "
+                       "sensor pressure and is already left out")
         out.append({
             "kind": "glucose_low", "start": a, "end": b, "icon": "arrow-down", "tone": "bad",
             "title": f"Glucose down to {low:.1f}",
@@ -572,7 +679,29 @@ def _glucose_moments(day: str, data: dict[str, Any]) -> list[dict[str, Any]]:
             "detail": " · ".join(ctx) or f"{_duration_text(dur)} under {LOW_MMOL}",
             "low": round(low, 1), "early_sensor": is_early,
             **({"explained_by": "activity"} if _in_activity(a, acts, pad_after_min=30) and not is_early else {}),
+            **({"question": ASLEEP_LOW_QUESTION, "choices": ASLEEP_LOW_CHOICES} if asleep else {}),
+            **({"pressure_part": True} if flagged.any() else {}),
         })
+
+    # The climb back out of a pressure low is not a rise either: one entry
+    # per low (the biggest), not one per wobble.
+    if pressure:
+        rebounds: dict[int, tuple[pd.Timestamp, pd.Timestamp]] = {}
+        for base_t, peak_t in _rises(raw):
+            if peak_t < t0 or any(abs((peak_t - p).total_seconds()) <= 30 * 60 for p in clean_peaks):
+                continue
+            k = next((i for i, (a, b) in enumerate(pressure)
+                      if a - pd.Timedelta(minutes=10) <= base_t <= b + pd.Timedelta(minutes=10)), None)
+            if k is None:
+                continue
+            if k not in rebounds or raw[peak_t] - raw[base_t] > raw[rebounds[k][1]] - raw[rebounds[k][0]]:
+                rebounds[k] = (base_t, peak_t)
+        for base_t, peak_t in rebounds.values():
+            item = rise_item(base_t, peak_t, float(raw[base_t]), float(raw[peak_t]))
+            item["explained_by"] = "sensor"
+            item["tone"] = "neutral"
+            item["detail"] += " · the reading recovering after sensor pressure"
+            out.append(item)
     return out
 
 
@@ -621,8 +750,15 @@ def _night_causes(day: str, data: dict[str, Any], row) -> list[str]:
     if "Illness" in data.get("lifestyle", {}).get(day, set()) and "illness" not in causes:
         causes.append("illness")
     bed = row["sleep_start"]
+    def substantial(m):
+        kcal, carbs = m.get("kcal"), m.get("carbs_g")
+        if kcal is None and carbs is None:
+            return True  # nothing known about it: assume a meal
+        return (kcal or 0) >= LATE_MEAL_MIN_KCAL or (carbs or 0) >= LATE_MEAL_MIN_CARBS
+
     if "late meal" not in causes and any(
-            bed - pd.Timedelta(hours=2.5) <= pd.Timestamp(m["eaten_at"]) <= bed for m in data["meals"]):
+            bed - pd.Timedelta(hours=2.5) <= pd.Timestamp(m["eaten_at"]) <= bed and substantial(m)
+            for m in data["meals"]):
         causes.append("late meal")
     if any(bed - pd.Timedelta(hours=3) <= a["end"] <= bed for a in data["activities"]):
         causes.append("late workout")
@@ -761,15 +897,21 @@ def detect(day: str, data: dict[str, Any], summary: dict[str, Any] | None = None
         }
         m["key"] = f"{m['kind']}-{m['time'].replace(':', '')}"
         if m["kind"] in QUESTIONS and not m.get("explained_by"):
-            m["question"] = QUESTIONS[m["kind"]]
-            m["choices"] = (data.get("choices") or CHOICES).get(m["kind"], CHOICES[m["kind"]])
+            # A moment may bring its own question (a low during sleep).
+            m["question"] = m.get("question") or QUESTIONS[m["kind"]]
+            m["choices"] = m.get("choices") or (data.get("choices") or CHOICES).get(m["kind"], CHOICES[m["kind"]])
+        else:
+            m.pop("question", None)
+            m.pop("choices", None)
         out.append(m)
     return out
 
 
 def _attach_answers(moments: list[dict[str, Any]], answers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Put each answer on its moment (exact key, else nearest same-kind moment
-    within 30 min). Returns the answers that matched nothing."""
+    within 30 min, else the same-kind moment whose span holds it). An answer
+    inside a moment that already has one is a second answer about the same
+    episode and is dropped quietly. Returns the answers that matched nothing."""
     def mins(hm: str) -> int:
         h, m = hm.split(":")
         return int(h) * 60 + int(m)
@@ -782,6 +924,12 @@ def _attach_answers(moments: list[dict[str, Any]], answers: list[dict[str, Any]]
             near = [m for m in moments if m["kind"] == a["kind"] and "answer" not in m
                     and abs(mins(m["time"]) - mins(a["moment_time"])) <= 30]
             target = min(near, key=lambda m: abs(mins(m["time"]) - mins(a["moment_time"])), default=None)
+        if target is None:
+            holder = next((m for m in moments if m["kind"] == a["kind"] and m.get("end_time")
+                           and mins(m["time"]) <= mins(a["moment_time"]) <= mins(m["end_time"])), None)
+            if holder is not None and "answer" in holder:
+                continue
+            target = holder
         if target is None:
             orphans.append(a)
         else:
@@ -838,11 +986,10 @@ def recap(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
         top = max(stress, key=lambda m: m.get("peak", 0))
         said = f" (you said: {top['answer']['choice'] or top['answer']['note']})" if top.get("answer") else ""
         lines.append(f"Stress peaked at {int(top['peak'])} around {top['time']}{said}.")
-    curve, _ = _glucose_curve(day, data)
-    curve = curve[curve.index >= pd.Timestamp(day)] if not curve.empty else curve
-    if not curve.empty:
-        lows = [m for m in moments if m["kind"] == "glucose_low"]
-        g = f"Glucose {curve.min():.1f}–{curve.max():.1f} mmol/L, {int(round(((curve >= 3.9) & (curve <= 7.8)).mean() * 100))}% in range"
+    stats = _glucose_day_stats(day, data)
+    if stats:
+        lows = _real_lows(moments)
+        g = f"Glucose {stats[1]:.1f}–{stats[2]:.1f} mmol/L, {stats[0]}% in range"
         if lows:
             g += f", {len(lows)} low{'s' if len(lows) > 1 else ''}"
         lines.append(g + ".")
@@ -860,6 +1007,30 @@ def recap(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
         "questions": len(asked),
         "answered": sum(1 for m in asked if m.get("answer")),
     }
+
+
+def _glucose_day_stats(day: str, data: dict[str, Any]) -> tuple[int, float, float] | None:
+    """(time in range %, lowest, highest) for ``day`` — the dashboard's own
+    numbers (``glucose.day_metrics``), so My Day and the glucose card agree.
+    Falls back to the 5-minute curve on a day too thin for those (today,
+    before noon)."""
+    g = data.get("glucose")
+    if g is not None and not getattr(g, "empty", True):
+        rows = g[g["local"].dt.strftime("%Y-%m-%d") == day]
+        if not rows.empty:
+            dm = glucose.day_metrics(rows)
+            if dm.get("glucose_tir_pct") is not None:
+                return int(round(dm["glucose_tir_pct"])), dm["glucose_min_mmol"], dm["glucose_max_mmol"]
+    curve, _ = _glucose_curve(day, data)
+    curve = curve[curve.index >= pd.Timestamp(day)] if not curve.empty else curve
+    if curve.empty:
+        return None
+    tir = int(round(((curve >= LOW_MMOL) & (curve <= glucose.TIGHT_HIGH_MMOL)).mean() * 100))
+    return tir, float(curve.min()), float(curve.max())
+
+
+def _real_lows(moments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [m for m in moments if m["kind"] == "glucose_low" and not m.get("sensor_pressure")]
 
 
 def _and(items: list[str]) -> str:
@@ -974,13 +1145,13 @@ def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
         say("steps", f"{total:,} steps{' so far' if is_today else ''}.", steps=f"{total:,}", today=is_today)
 
     # Glucose
-    curve, _ = _glucose_curve(day, data)
-    curve = curve[curve.index >= pd.Timestamp(day)] if not curve.empty else curve
-    if not curve.empty:
-        tir = int(round(((curve >= LOW_MMOL) & (curve <= 7.8)).mean() * 100))
-        say("glucose", f"Glucose in range {tir}% ({curve.min():.1f}–{curve.max():.1f} mmol/L).",
-            tir=tir, lo=f"{curve.min():.1f}", hi=f"{curve.max():.1f}")
-        rises = [g for g in _glucose_moments(day, data) if g["kind"] == "glucose_rise"]
+    stats = _glucose_day_stats(day, data)
+    if stats:
+        tir, g_lo, g_hi = stats
+        say("glucose", f"Glucose in range {tir}% ({g_lo:.1f}–{g_hi:.1f} mmol/L).",
+            tir=tir, lo=f"{g_lo:.1f}", hi=f"{g_hi:.1f}")
+        rises = [g for g in _glucose_moments(day, data)
+                 if g["kind"] == "glucose_rise" and g.get("explained_by") not in ("sensor", "rebound")]
         if rises:
             big = max(rises, key=lambda g: g["rise"])
             meal = next((m for m in data["meals"] if m["id"] == big.get("meal_id")), None)
@@ -996,7 +1167,7 @@ def day_summary(day: str, moments: list[dict[str, Any]], data: dict[str, Any],
             say("glucose_rise", f"Biggest rise +{big['rise']:.1f} at {_hm(big['start'])}"
                 + (f" after {after}" if after else "") + ".",
                 rise=f"{big['rise']:.1f}", time=_hm(big["start"]), after=after)
-        lows = [m for m in moments if m["kind"] == "glucose_low"]
+        lows = _real_lows(moments)
         if lows:
             say("glucose_lows", f"{_plural(len(lows), 'low')} under {LOW_MMOL}.", n=len(lows))
         # What answering changed: lows the user put down to sensor pressure are
@@ -1024,6 +1195,16 @@ def review_day(db_path: str, day: str, summary: dict[str, Any] | None = None,
     data = data if data is not None else load_range(db_path, day, day)
     moments = detect(day, data, summary)
     orphans = _attach_answers(moments, get_answers(db_path, day, day))
+    # An answer about a stretch now known to be sensor pressure has nothing
+    # left to hang on (the moment it was given for is gone or merged). It is
+    # not a loose note worth showing: drop it from the timeline.
+    def _mins(hm: str) -> int:
+        return int(hm[:2]) * 60 + int(hm[3:5])
+    spans = [(_mins(m["time"]) - 10, _mins(m.get("end_time") or m["time"]) + 60)
+             for m in moments if m.get("sensor_pressure") or m.get("pressure_part")]
+    orphans = [o for o in orphans
+               if not (o["kind"] in ("glucose_low", "glucose_rise")
+                       and any(lo <= _mins(o["moment_time"]) <= hi for lo, hi in spans))]
     for m in moments:
         a = m.get("answer")
         if a:

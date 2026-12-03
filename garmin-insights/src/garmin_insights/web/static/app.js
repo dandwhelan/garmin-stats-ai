@@ -2199,7 +2199,7 @@ async function loadGlucose(start, end) {
     if (epoch !== loadEpoch) return;
     if (section) renderGlucose(data, mealData?.meals || []);
     renderMealResponses(mealData, insightData);
-    renderSensorPlan(insightData?.sensor_plan || null);
+    renderSensorPlan(insightData?.sensor_plan || null, insightData?.units || 'mmol/L');
   } catch (e) {
     console.error('Glucose load failed:', e);
     if (section) section.style.display = 'none';
@@ -2629,6 +2629,35 @@ function renderGlucoseCycle(cycleData, unit) {
   return true;
 }
 
+// Why a response is not trusted, in words. The raw flag names meant nothing
+// to anyone who had not read the code.
+const MEAL_FLAG_LABELS = {
+  overlap: 'other food within 2 h',
+  dip_overlap: 'ate again before the dip',
+  exercise: 'workout during the rise',
+  late_log: 'logged late',
+  low_baseline: 'started from a low',
+  partial: 'gap in readings',
+};
+const MEAL_FLAGS_UNTRUSTED = new Set(['overlap', 'exercise', 'late_log', 'low_baseline']);
+function _mealFlagText(flags) {
+  return (flags || []).map(f => MEAL_FLAG_LABELS[f] || f).join(', ');
+}
+
+// Open the meal form at a given time from anywhere on the page.
+function _openMealFormAt(when, description = '') {
+  document.querySelector('.tab-btn[data-tab="journal"]')?.click();
+  setJournalSubtab('experiment');
+  _resetMealForm();
+  _setMealTime(when, false);
+  const desc = document.getElementById('meal-desc');
+  if (desc) {
+    desc.value = description;
+    document.getElementById('meal-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    desc.focus({ preventScroll: true });
+  }
+}
+
 function renderMealResponses(data, insights = null) {
   const section = document.getElementById('meal-response-section');
   if (!section) return;
@@ -2670,23 +2699,82 @@ function renderMealResponses(data, insights = null) {
         `<td class="meal-name">${escapeHtml(String(m.description))}</td>` +
         `<td>${m.carbs_g ?? '–'}</td><td>+${rise}</td><td>${r.time_to_peak_min}′</td>` +
         `<td>${iauc}</td><td>${dipVal != null ? (dipVal > 0 ? '−' + dipVal : '0') : '–'}</td>` +
-        `<td>${escapeHtml((r.flags || []).join(', '))}</td></tr>`;
+        `<td class="meal-flags${(r.flags || []).some(f => MEAL_FLAGS_UNTRUSTED.has(f)) ? ' untrusted' : ''}">${escapeHtml(_mealFlagText(r.flags))}</td></tr>`;
     }).join('');
     document.getElementById('meal-table').innerHTML =
       `<table class="meal-table"><thead><tr><th>When</th><th>Meal</th><th>Carbs g</th><th>Rise (${escapeHtml(unit)})</th>` +
-      `<th>Peak</th><th>Area</th><th>Dip (${escapeHtml(unit)})</th><th>Flags</th></tr></thead><tbody>${rows}</tbody></table>`;
+      `<th>Peak</th><th>Area</th><th>Dip (${escapeHtml(unit)})</th><th>Not counted because</th></tr></thead><tbody>${rows}</tbody></table>`;
   } else {
     document.getElementById('meal-table').innerHTML = '';
   }
-  const un = data?.unlogged_rises || [];
-  document.getElementById('meal-unlogged').innerHTML = un.length
-    ? `Unlogged rises (did you eat?): ` + un.slice(-6).map(u =>
-        `${escapeHtml(u.start.slice(5, 16).replace('T', ' '))} (+${_gluNum(u.rise_mmol, unit, u.rise_mgdl)} ${escapeHtml(unit)})`).join(' · ')
+  // Rises with no meal logged. One already answered "ate something" in My
+  // Day is not asked about again: it gets a button to log that meal.
+  const un = (data?.unlogged_rises || []).slice(-6);
+  const unEl = document.getElementById('meal-unlogged');
+  const riseText = u => `${escapeHtml(u.start.slice(5, 16).replace('T', ' '))} (+${_gluNum(u.rise_mmol, unit, u.rise_mgdl)} ${escapeHtml(unit)})`;
+  const asked = un.filter(u => !u.said);
+  const said = un.filter(u => u.said);
+  unEl.innerHTML =
+    (asked.length ? `<div>Unlogged rises (did you eat?): ${asked.map(riseText).join(' · ')}</div>` : '') +
+    (said.length ? `<div class="meal-unlogged-said">You said you ate, but nothing is logged: ` + said.map(u =>
+      `<span>${riseText(u)} — “${escapeHtml(u.said)}” <button type="button" class="meal-status-action" data-when="${escapeHtml(u.start)}">Log it</button></span>`).join(' ') + `</div>` : '');
+  unEl.querySelectorAll('button[data-when]').forEach(btn => btn.addEventListener('click', () => {
+    // Ten minutes before the climb began, where the response is measured from.
+    const t = new Date(btn.dataset.when);
+    _openMealFormAt(_localInput(new Date(t.getTime() - 10 * 60000)));
+  }));
+}
+
+// What the sensor has shown so far: a row per day, the biggest rises, repeat
+// meals side by side, real lows vs sensor pressure, and why a meal has no
+// numbers. Built by suggestions._test_so_far.
+function _sensorSoFarHtml(sf, unit) {
+  if (!sf || !(sf.days || []).length) return '';
+  const g = v => (v == null ? '–' : _gluNum(v, unit));
+  const when = t => escapeHtml(t.slice(5, 16).replace('T', ' '));
+  const dayRows = sf.days.map(d => {
+    const note = d.status === 'sensor_warmup' ? 'warm-up' : d.status === 'low_coverage' ? 'not enough readings yet' : '';
+    const label = new Date(`${d.date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
+    return `<tr><td>Day ${d.day} <small>${escapeHtml(label)}</small></td>` + (note
+      ? `<td colspan="4" class="sofar-note">${note}</td>`
+      : `<td>${d.tir_pct}%</td><td>${g(d.mean_mmol)}</td><td>${d.cv_pct ?? '–'}%</td><td>${g(d.fasting_mmol)}</td>`) +
+      `<td>${d.sittings || '–'}</td><td>${d.pressure_min ? d.pressure_min + ' min' : '–'}</td></tr>`;
+  }).join('');
+  const stats = [
+    sf.avg_tir_pct != null ? `<div class="meal-kv"><small>In range (3.9–7.8)</small><b>${sf.avg_tir_pct}%</b></div>` : '',
+    sf.avg_mean_mmol != null ? `<div class="meal-kv"><small>Average</small><b>${g(sf.avg_mean_mmol)} ${escapeHtml(unit)}</b></div>` : '',
+    `<div class="meal-kv"><small>Sittings logged</small><b>${sf.sittings}</b></div>`,
+    `<div class="meal-kv"><small>With a clean result</small><b>${sf.clean} of ${sf.measured}</b></div>`,
+  ].join('');
+  const top = (sf.top_rises || []).map(t =>
+    `<li><b>+${g(t.rise_mmol)}</b> ${escapeHtml(_mealShort(t.description, 56))} <small>${when(t.eaten_at)}, peak ${g(t.peak_mmol)} at ${t.time_to_peak_min}′` +
+    `${t.clean ? '' : ' · ' + escapeHtml(_mealFlagText(t.flags))}</small></li>`).join('');
+  const reps = (sf.repeats || []).map(r =>
+    `<li>${escapeHtml(_mealShort(r.description, 48))}: ` + r.servings.map(x =>
+      `<span class="sofar-serving${x.clean ? '' : ' untrusted'}" title="${escapeHtml(x.clean ? 'clean' : _mealFlagText(x.flags))}">${escapeHtml(x.eaten_at.slice(5, 10))} <b>+${g(x.rise_mmol)}</b></span>`).join(' ') + `</li>`).join('');
+  const lows = sf.lows || {};
+  const lowBits = [];
+  if (lows.pressure) lowBits.push(`${lows.pressure} put down to lying on the sensor`);
+  if (lows.felt) lowBits.push(`${lows.felt} you felt`);
+  if (lows.other) lowBits.push(`${lows.other} other`);
+  const lowLine = (lowBits.length || sf.pressure_min)
+    ? `<p class="sofar-line"><b>Lows:</b> ${lowBits.length ? lowBits.join(', ') + '. ' : ''}` +
+      `${sf.pressure_min ? `${Math.round(sf.pressure_min / 6) / 10} h of sensor-pressure readings left out of the numbers.` : ''}</p>`
     : '';
+  const miss = (sf.missing || []).map(m =>
+    `<li>${when(m.eaten_at)} ${escapeHtml(_mealShort(m.description, 44))} <small>— ${escapeHtml(m.why)}</small></li>`).join('');
+  return `<div class="sensor-sofar"><h3>The test so far</h3>
+    <div class="meal-kv-row">${stats}</div>
+    <div class="meal-table-wrap"><table class="meal-table sofar-table"><thead><tr><th>Day</th><th>In range</th>` +
+    `<th>Average</th><th>Variability</th><th>Fasting</th><th>Sittings</th><th>Pressure left out</th></tr></thead><tbody>${dayRows}</tbody></table></div>` +
+    (top ? `<h4>Biggest rises</h4><ul class="sofar-list">${top}</ul>` : '') +
+    (reps ? `<h4>Same meal, different days</h4><ul class="sofar-list">${reps}</ul>` : '') +
+    lowLine +
+    (miss ? `<h4>Logged, but no result</h4><ul class="sofar-list">${miss}</ul>` : '') + `</div>`;
 }
 
 // ---- Sensor Planner (Journal tab) ----
-function renderSensorPlan(plan) {
+function renderSensorPlan(plan, unit = 'mmol/L') {
   const panel = document.getElementById('sensor-plan-panel');
   if (!panel) return;
   if (!plan || !plan.active) {
@@ -2712,7 +2800,7 @@ function renderSensorPlan(plan) {
         plan.staples_to_repeat.map(s => {
           const name = typeof s === 'string' ? s : (s.description || s.name || '');
           const n = typeof s === 'object' ? (s.clean_servings ?? s.servings) : null;
-          const count = n != null ? `${n}/3` : '';
+          const count = n != null ? `${n}/3 clean${s.times_logged > 1 ? ` · eaten ${s.times_logged}×` : ''}` : '';
           return `<button type="button" class="meal-chip sensor-staple-chip" data-name="${escapeHtml(String(name))}">${escapeHtml(String(name))}${count ? `<small>${escapeHtml(count)}</small>` : ''}</button>`;
         }).join('') + `</div>`
       : '';
@@ -2727,7 +2815,7 @@ function renderSensorPlan(plan) {
       : '';
     panel.innerHTML =
       `<div class="sensor-plan-head"><h2>14-Day Sensor Planner</h2><div class="peak-time-badges" style="margin:0">${badges.join('')}</div></div>` +
-      actionsHtml + staplesHtml + phasesHtml;
+      actionsHtml + staplesHtml + _sensorSoFarHtml(plan.so_far, unit) + phasesHtml;
     panel.querySelectorAll('.sensor-staple-chip').forEach(btn => {
       btn.addEventListener('click', () => {
         setJournalSubtab('experiment');
@@ -8688,7 +8776,7 @@ function _mydayMoment(m, i) {
   const chips = asked ? (m.choices || []).map(c =>
     `<button type="button" class="meal-chip myday-choice${ans.choice === c ? ' active' : ''}" data-i="${i}" data-choice="${_esc(c)}">${_esc(c)}</button>`).join('') : '';
   const answered = asked && (ans.choice || ans.note);
-  const time = m.end_time && m.end_time !== m.time && ['stress', 'hr', 'moving', 'activity'].includes(m.kind)
+  const time = m.end_time && m.end_time !== m.time && ['stress', 'hr', 'moving', 'activity', 'glucose_low'].includes(m.kind)
     ? `${m.time}<small>–${m.end_time}</small>` : m.time;
   return `<div class="myday-item tone-${m.tone || 'neutral'}${asked ? ' asked' : ''}${answered ? ' answered' : ''}" data-i="${i}">
     <span class="myday-time">${time}</span>

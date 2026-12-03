@@ -76,10 +76,17 @@ RELIABLE_SERVINGS = 3
 # Response flags that make a meal's numbers untrustworthy for rankings,
 # medians, correlations and the response model:
 #   overlap  — another meal inside the 2 h rise window
-#   exercise — a recorded activity during the rise
+#   exercise — a recorded workout between eating and the peak (one that
+#              starts after the peak cannot have shaped the rise, and a walk
+#              is the ``walked_after`` covariate, not a reason to discard)
 #   late_log — peak ≤10 min after the logged time, so the "baseline" already
 #              contains part of the rise and the rise is understated
-CONFOUNDING_FLAGS = frozenset({"overlap", "exercise", "late_log"})
+#   low_baseline — eaten from a low (baseline under 4.0, or within an hour of
+#              finishing a workout): the climb back to normal is counted as
+#              the food's rise, so 3.5 g of carbs can look like +3.4
+CONFOUNDING_FLAGS = frozenset({"overlap", "exercise", "late_log", "low_baseline"})
+_LOW_BASELINE_MMOL = 4.0
+_POST_WORKOUT_MIN = 60
 
 # Rows logged within this many minutes of the first one are one sitting
 # (yogurt + latte, or soup + roll + apple): the glucose curve cannot tell them
@@ -877,21 +884,33 @@ def estimate_from_photo(client: Any, model: str, image_b64: str, media_type: str
 # ---------------------------------------------------------------------------
 # Glucose response
 # ---------------------------------------------------------------------------
-def _activity_windows(db_path: str, start: str, end: str) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
-    """Recorded activities as local-naive (start, end) windows."""
+def _is_walk(activity_type: Any) -> bool:
+    t = str(activity_type or "").lower()
+    return "walk" in t or "hik" in t
+
+
+def _activity_windows(db_path: str, start: str, end: str, workouts_only: bool = False,
+                      ) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Recorded activities as local-naive (start, end) windows.
+    ``workouts_only`` leaves out walks and hikes."""
     s = (datetime.fromisoformat(start) - timedelta(days=1)).strftime("%Y-%m-%d")
     e = (datetime.fromisoformat(end) + timedelta(days=2)).strftime("%Y-%m-%d")
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(activity_summary)")}
+            # Older databases have no activity_type: every activity is a workout.
+            typ = "activity_type" if "activity_type" in cols else "NULL AS activity_type"
             df = pd.read_sql_query(
-                "SELECT time, elapsed_duration FROM activity_summary WHERE time >= ? AND time < ?",
+                f"SELECT time, elapsed_duration, {typ} FROM activity_summary WHERE time >= ? AND time < ?",
                 conn, params=(s, e),
             )
         finally:
             conn.close()
     except Exception:
         return []
+    if workouts_only and not df.empty:
+        df = df[~df["activity_type"].map(_is_walk)]
     if df.empty:
         return []
     # activity_summary.time is the GMT start time.
@@ -992,7 +1011,7 @@ def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float) -> di
 
 
 def _clean_curve(df: pd.DataFrame) -> pd.Series:
-    clean = df[~df["early_sensor"] & ~df["compression_low"]]
+    clean = df[glucose.clean_mask(df)]
     return pd.Series(clean["mmol"].to_numpy(), index=pd.DatetimeIndex(clean["local"])).sort_index()
 
 
@@ -1123,6 +1142,7 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
     curve = _clean_curve(df) if has_glucose else pd.Series(dtype=float)
     interval = glucose._sampling_minutes(df) if has_glucose else 15.0
     activities = _activity_windows(db_path, start, end) if meals or has_glucose else []
+    workouts = _activity_windows(db_path, start, end, workouts_only=True) if meals and has_glucose else []
     times = [pd.Timestamp(m["eaten_at"]) for m in meals]
     steps = _steps_series(db_path, start, g_end) if meals else pd.Series(dtype=float)
 
@@ -1189,9 +1209,12 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
             resp.pop("dip_mmol", None)
             resp.pop("dip_min_after", None)
             flags.append("dip_overlap")
-        w_end = t0 + pd.Timedelta(minutes=_PEAK_WINDOW_MIN)
-        if any(a < w_end and b > t0 for a, b in activities):
+        peak_t = t0 + pd.Timedelta(minutes=resp["time_to_peak_min"])
+        if any(a < peak_t and b > t0 for a, b in workouts):
             flags.append("exercise")
+        if resp["baseline_mmol"] < _LOW_BASELINE_MMOL or any(
+                t0 - pd.Timedelta(minutes=_POST_WORKOUT_MIN) <= b <= t0 for _, b in workouts):
+            flags.append("low_baseline")
         if resp.pop("partial", False):
             flags.append("partial")
         if resp.pop("late_log", False):
@@ -1212,7 +1235,8 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
         "meals": meals,
         "occasions": occasions,
         "foods": food_summary(occasions),
-        "unlogged_rises": unlogged_rises(curve, times, activities, start, end) if has_glucose else [],
+        "unlogged_rises": _answered_rises(
+            db_path, unlogged_rises(curve, times, activities, start, end)) if has_glucose else [],
         "sluggishness": sluggishness_analysis(occasions),
         "time_of_day": time_of_day_summary(occasions),
     }
@@ -1630,6 +1654,36 @@ def late_meal_sleep_analysis(db_path: str, start: str, end: str) -> dict[str, An
         "correlations": corrs,
         "early_vs_late": split,
     }
+
+
+def _answered_rises(db_path: str, rises: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join the unlogged rises to what the user already said about them in
+    "How was my day?". A rise explained by something other than food or drink
+    is dropped (asking "did you eat?" again was the complaint); one answered
+    "ate something" stays, marked ``said`` so the page can offer to log it."""
+    if not rises:
+        return rises
+    from garmin_insights.insights import day_tags
+
+    answers = [r for r in day_tags._rows(db_path, rises[0]["start"][:10], rises[-1]["peak_at"][:10])
+               if r["kind"] == "glucose_rise"]
+    if not answers:
+        return rises
+    out = []
+    for u in rises:
+        lo = pd.Timestamp(u["start"]) - pd.Timedelta(minutes=30)
+        hi = pd.Timestamp(u["peak_at"]) + pd.Timedelta(minutes=15)
+        hit = next((a for a in answers
+                    if lo <= pd.Timestamp(f"{a['date']}T{a['moment_time']}") <= hi), None)
+        if hit is None:
+            out.append(u)
+            continue
+        if hit["tag"] in day_tags.INGESTED_TAGS:
+            said = " — ".join(x for x in (hit.get("choice"), hit.get("note")) if x)
+            out.append(u | {"said": said})
+        elif hit["tag"] == day_tags.UNKNOWN:
+            out.append(u)
+    return out
 
 
 def unlogged_rises(curve: pd.Series, meal_times: list[pd.Timestamp],

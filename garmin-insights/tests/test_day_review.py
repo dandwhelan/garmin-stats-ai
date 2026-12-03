@@ -317,3 +317,90 @@ def test_a_rise_while_asleep_is_not_asked_about(tmp_path):
     assert "while asleep" in asleep["detail"] and asleep["tone"] == "neutral"
     awake = next(m for t, m in by_time.items() if t > "12:00")
     assert awake["question"] and awake.get("meal_at")
+
+
+# ------------------------------------------------- lows, pressure and rebounds
+
+def _moment(db, kind, at):
+    return next(m for m in _kinds(dr.review_day(db, DAY)["moments"], kind) if m["time"] == at)
+
+
+def test_a_low_while_asleep_asks_about_the_arm(tmp_path):
+    db = _db(tmp_path)
+    _nights(db, [_tonight(20, 50, 50)])          # asleep 23:00-07:00
+    # From 4.4 these are small drops, so the compression detector stays out of it.
+    _glucose(db, DAY, {("03:15", "03:40"): 3.7, ("15:00", "15:30"): 3.6}, default=4.4)
+    night = _moment(db, "glucose_low", "03:15")
+    assert night["question"] == dr.ASLEEP_LOW_QUESTION
+    assert night["choices"] == dr.ASLEEP_LOW_CHOICES and "while asleep" in night["detail"]
+    day = _moment(db, "glucose_low", "15:00")
+    assert day["question"] == dr.QUESTIONS["glucose_low"]
+
+
+def test_a_low_put_down_to_the_sensor_stays_on_the_timeline_with_its_answer(tmp_path):
+    """It used to vanish once excluded, leaving the answer stranded as a loose
+    note with no way to change it."""
+    db = _db(tmp_path)
+    _glucose(db, DAY, {("14:00", "14:20"): 3.2, ("14:50", "15:05"): 3.3})
+    low = _moment(db, "glucose_low", "14:00")
+    assert low["end_time"] == "15:05" and low["question"]
+    dr.save_answer(db, DAY, low["key"], kind="glucose_low", moment_time="14:00",
+                   label=low["label"], choice="Lying on the sensor")
+    r = dr.review_day(db, DAY)
+    again = next(m for m in _kinds(r["moments"], "glucose_low") if m["time"] == "14:00")
+    assert again["sensor_pressure"] and again["answer"]["choice"] == "Lying on the sensor"
+    assert again["question"] and again["tone"] == "neutral"       # still changeable
+    assert r["orphan_answers"] == []
+    assert len(_kinds(r["moments"], "glucose_low")) == 1          # both dips, one moment
+    # Out of the day's numbers, and not counted as a low in the summary.
+    text = " ".join(x["text"] for x in r["recap"]["summary"])
+    assert "in range 100%" in text and "under 3.9" not in text
+    assert "left out" in text
+
+
+def test_a_second_answer_inside_an_answered_low_is_not_a_loose_note(tmp_path):
+    db = _db(tmp_path)
+    _glucose(db, DAY, {("14:00", "14:20"): 3.2, ("14:50", "15:05"): 3.3})
+    for at in ("14:00", "14:50"):
+        dr.save_answer(db, DAY, f"glucose_low-{at.replace(':', '')}", kind="glucose_low", moment_time=at,
+                       choice="Lying on the sensor")
+    assert dr.review_day(db, DAY)["orphan_answers"] == []
+
+
+def test_the_climb_out_of_a_low_is_not_asked_as_a_rise(tmp_path):
+    db = _db(tmp_path)
+    _glucose(db, DAY, {("15:00", "15:20"): 3.6, ("15:25", "16:00"): 6.4}, default=4.6)
+    rise = _kinds(dr.review_day(db, DAY)["moments"], "glucose_rise")[0]
+    assert rise["explained_by"] == "rebound" and "question" not in rise
+
+
+def test_a_rise_after_a_meal_says_so_but_still_asks(tmp_path):
+    db = _db(tmp_path)
+    meals.save_meal(db, {"eaten_at": f"{DAY}T12:00", "description": "Lentil soup"})
+    _glucose(db, DAY, {("13:40", "14:20"): 8.5})
+    rise = _kinds(dr.review_day(db, DAY)["moments"], "glucose_rise")[0]
+    assert rise["question"] and rise["meal_at"]
+    assert "after Lentil soup" in rise["detail"] and "still arriving" in rise["detail"]
+
+
+def test_my_day_and_the_dashboard_give_the_same_time_in_range(tmp_path):
+    from garmin_insights.insights import glucose
+
+    db = _db(tmp_path)
+    _glucose(db, DAY, {("10:00", "11:55"): 9.0, ("15:00", "15:30"): 3.5})
+    dash = glucose.daily_metrics(db, DAY, DAY)[DAY]
+    line = next(x for x in dr.review_day(db, DAY)["recap"]["summary"] if x["id"] == "glucose")
+    assert line["p"]["tir"] == int(round(dash["glucose_tir_pct"]))
+    assert line["p"]["lo"] == f"{dash['glucose_min_mmol']:.1f}"
+
+
+def test_a_herbal_tea_before_bed_is_not_a_late_meal(tmp_path):
+    db = _db(tmp_path)
+    _nights(db, _usual_nights() + [_tonight(40, 60, 50)])
+    prev = (pd.Timestamp(DAY) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    meals.save_meal(db, {"eaten_at": f"{prev}T21:30", "description": "Herbal tea", "kcal": 2, "carbs_g": 0})
+    night = _kinds(dr.review_day(db, DAY)["moments"], "night")[0]
+    assert "late meal" not in night.get("causes", [])
+    meals.save_meal(db, {"eaten_at": f"{prev}T21:40", "description": "Toast", "kcal": 220, "carbs_g": 30})
+    night = _kinds(dr.review_day(db, DAY)["moments"], "night")[0]
+    assert "late meal" in night["causes"]

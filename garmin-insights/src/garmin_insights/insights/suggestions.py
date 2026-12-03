@@ -305,6 +305,144 @@ def _load_activities(db_path: str, start: str, end: str) -> list[dict[str, Any]]
 # ---------------------------------------------------------------------------
 # P4-3: 14-day sensor planner
 # ---------------------------------------------------------------------------
+def _is_clean(resp: dict[str, Any]) -> bool:
+    """A response with none of the flags that make its numbers untrustworthy."""
+    return not (set(resp.get("flags", [])) & meals.CONFOUNDING_FLAGS)
+
+
+_ANCHOR_BEFORE_HOUR = 11     # a sitting before this is a breakfast
+_ANCHOR_MIN_REPEATS = 2      # eaten this often it is the anchor, whatever was planned
+_ANCHOR_TARGET_DAYS = 3
+
+
+def _anchor_breakfast(occasions: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The breakfast actually being repeated: the most-eaten morning sitting.
+
+    The plan used to wait for a "standard test breakfast" on fixed days and
+    never checked whether one happened. The repeat the user is already doing
+    serves the same purpose, so it is found in the log instead.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for o in occasions:
+        try:
+            hour = int(str(o.get("eaten_at", ""))[11:13])
+        except ValueError:
+            continue
+        if hour < _ANCHOR_BEFORE_HOUR:
+            groups.setdefault(meals.food_key(o["description"]), []).append(o)
+    best = max(groups.values(), key=lambda g: (len({o["eaten_at"][:10] for o in g}), g[-1]["eaten_at"]),
+               default=None)
+    if not best or len({o["eaten_at"][:10] for o in best}) < _ANCHOR_MIN_REPEATS:
+        return None
+    servings = []
+    for o in best:
+        r = o.get("response") or {}
+        servings.append({
+            "date": o["eaten_at"][:10],
+            "rise_mmol": r.get("rise_mmol"),
+            "clean": bool(r) and _is_clean(r),
+        })
+    rises = [x["rise_mmol"] for x in servings if x["rise_mmol"] is not None]
+    return {
+        "description": best[-1]["description"],
+        "days": len({x["date"] for x in servings}),
+        "clean_days": len({x["date"] for x in servings if x["clean"]}),
+        "servings": servings,
+        "rise_range_mmol": [min(rises), max(rises)] if rises else None,
+    }
+
+
+def _test_so_far(db_path: str, sess: pd.DataFrame, start_local: datetime, today_str: str,
+                 occasions: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the sensor has shown so far: a row per day, the biggest rises, the
+    meals eaten more than once side by side, how many lows were real, and why
+    a logged meal has no response. Everything is in mmol/L."""
+    start_day = start_local.strftime("%Y-%m-%d")
+    since = [o for o in occasions if o["eaten_at"] >= start_local.strftime("%Y-%m-%dT%H:%M")]
+    sittings_by_day: dict[str, int] = {}
+    for o in since:
+        sittings_by_day[o["eaten_at"][:10]] = sittings_by_day.get(o["eaten_at"][:10], 0) + 1
+
+    days = []
+    by_day = sess.assign(_day=sess["local"].dt.strftime("%Y-%m-%d")).groupby("_day")
+    for day, g in by_day:
+        dm = glucose.day_metrics(g)
+        n = (datetime.strptime(day, "%Y-%m-%d").date() - start_local.date()).days + 1
+        art = g.loc[g["user_artefact"].astype(bool) | g["compression_low"].astype(bool), "local"]
+        days.append({
+            "date": day, "day": n,
+            "tir_pct": dm.get("glucose_tir_pct"),
+            "mean_mmol": dm.get("glucose_mean_mmol"),
+            "cv_pct": dm.get("glucose_cv_pct"),
+            "fasting_mmol": dm.get("glucose_fasting_mmol"),
+            "below_pct": dm.get("glucose_below_pct"),
+            "status": dm.get("glucose_status") or ("ok" if dm.get("glucose_tir_pct") is not None else "low_coverage"),
+            "sittings": sittings_by_day.get(day, 0),
+            "pressure_min": int(art.dt.floor("5min").nunique() * 5),
+        })
+
+    def row(o):
+        r = o["response"]
+        return {
+            "eaten_at": o["eaten_at"], "description": o["description"],
+            "rise_mmol": r.get("rise_mmol"), "peak_mmol": r.get("peak_mmol"),
+            "time_to_peak_min": r.get("time_to_peak_min"), "iauc_mmol_h": r.get("iauc_mmol_h"),
+            "clean": _is_clean(r),
+            "flags": [f for f in r.get("flags", []) if f in meals.CONFOUNDING_FLAGS],
+        }
+
+    measured = [o for o in since if o.get("response")]
+    top = sorted((row(o) for o in measured), key=lambda x: -(x["rise_mmol"] or 0))[:5]
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for o in measured:
+        groups.setdefault(meals.food_key(o["description"]), []).append(o)
+    repeats = [{"description": g[-1]["description"], "servings": [row(o) for o in g]}
+               for g in groups.values() if len(g) >= 2]
+    repeats.sort(key=lambda x: -len(x["servings"]))
+
+    # Why a sitting has no numbers — it used to show as simply nothing.
+    last_reading = sess["local"].iloc[-1]
+    warm_until = start_local + timedelta(hours=glucose.EARLY_SENSOR_HOURS)
+    missing = []
+    for o in since:
+        if o.get("response"):
+            continue
+        t = pd.Timestamp(o["eaten_at"])
+        if t.to_pydatetime() < warm_until:
+            why = "sensor's first day"
+        elif t + pd.Timedelta(hours=2) > last_reading:
+            why = "too recent — the two hours after it are not in yet"
+        else:
+            why = "gap in the sensor readings"
+        missing.append({"eaten_at": o["eaten_at"], "description": o["description"], "why": why})
+
+    lows = {"pressure": 0, "felt": 0, "other": 0}
+    try:
+        from garmin_insights.insights import day_tags
+        for r in day_tags._rows(db_path, start_day, today_str):
+            if r["kind"] != "glucose_low":
+                continue
+            lows["pressure" if r["tag"] == "sensor_artefact" else "felt" if r["tag"] == "symptoms" else "other"] += 1
+    except Exception:
+        pass
+
+    full = [d for d in days if d["tir_pct"] is not None]
+    return {
+        "days": days,
+        "avg_tir_pct": round(sum(d["tir_pct"] for d in full) / len(full), 1) if full else None,
+        "avg_mean_mmol": round(sum(d["mean_mmol"] for d in full) / len(full), 1) if full else None,
+        "sittings": len(since),
+        "measured": len(measured),
+        "clean": sum(1 for o in measured if _is_clean(o["response"])),
+        "top_rises": top,
+        "repeats": repeats[:6],
+        "missing": missing[-6:],
+        "lows": lows,
+        "pressure_min": sum(d["pressure_min"] for d in days),
+    }
+
+
 def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
     """Track an active 14-day CGM sensor and build a tailored action plan."""
     today_date, explicit_dt, today_str = _parse_today(today)
@@ -318,6 +456,8 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
     days_left = 0
     in_warmup_24h = False
     sensor_start_str: str | None = None
+    sess = df
+    start_local: datetime | None = None
 
     if not df.empty:
         latest_session = int(df["session"].iloc[-1])
@@ -341,16 +481,30 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
 
     # Inspect recent meals to identify staples needing repeat clean servings (1–2 -> 3).
     meal_analysis = meals.analyse(db_path, meals_start, today_str)
+    occasions = meal_analysis.get("occasions") or meal_analysis.get("meals") or []
+    # How often each sitting has actually been eaten, clean or not. Ranking by
+    # this puts the real staples first: a one-off photo description with a
+    # single clean reading used to top the list.
+    logged: dict[str, int] = {}
+    last_name: dict[str, str] = {}
+    for o in occasions:
+        k = meals.food_key(o["description"])
+        logged[k] = logged.get(k, 0) + 1
+        last_name[k] = o["description"]
     staples_to_repeat: list[dict[str, Any]] = []
     reliable_foods: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for f in meal_analysis.get("foods", []):
         servings = int(f.get("servings", 0))
+        key = meals.food_key(f["description"])
+        seen.add(key)
         if 1 <= servings < meals.RELIABLE_SERVINGS:
             staples_to_repeat.append({
                 "description": f["description"],
                 "clean_servings": servings,
                 "servings_needed": meals.RELIABLE_SERVINGS - servings,
                 "median_rise_mmol": f.get("median_rise_mmol"),
+                "times_logged": logged.get(key, servings),
             })
         elif servings >= meals.RELIABLE_SERVINGS:
             reliable_foods.append({
@@ -358,7 +512,23 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
                 "clean_servings": servings,
                 "median_rise_mmol": f.get("median_rise_mmol"),
             })
-    staples_to_repeat.sort(key=lambda x: (-x["clean_servings"], -(x["median_rise_mmol"] or 0.0)))
+    # Eaten repeatedly but never measured cleanly: still a staple worth a clean run.
+    for key, n in logged.items():
+        if n >= 2 and key not in seen:
+            staples_to_repeat.append({
+                "description": last_name[key], "clean_servings": 0,
+                "servings_needed": meals.RELIABLE_SERVINGS, "median_rise_mmol": None, "times_logged": n,
+            })
+    staples_to_repeat.sort(key=lambda x: (-x["times_logged"], -x["clean_servings"],
+                                          -(x["median_rise_mmol"] or 0.0)))
+    staples_to_repeat = staples_to_repeat[:6]
+    # Something eaten once is not a staple yet: the to-do list only falls
+    # back to those when nothing has been repeated.
+    repeat_first = [x for x in staples_to_repeat if x["times_logged"] >= 2] or staples_to_repeat
+
+    since_start = [o for o in occasions
+                   if sensor_start_str is None or o["eaten_at"] >= sensor_start_str]
+    anchor = _anchor_breakfast(since_start) if active else None
 
     def _phase_status(start_d: int, end_d: int) -> str:
         if not active or day_of_sensor is None:
@@ -370,7 +540,9 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
         return "upcoming"
 
     anchor_days = [2, 7, 12]
-    if not active or day_of_sensor is None:
+    if anchor:
+        anchor_status = "completed" if anchor["days"] >= _ANCHOR_TARGET_DAYS else "current"
+    elif not active or day_of_sensor is None:
         anchor_status = "upcoming"
     elif day_of_sensor in anchor_days:
         anchor_status = "current"
@@ -391,7 +563,12 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
             "days": "2, 7, 12",
             "anchor_days": anchor_days,
             "name": "Standard test breakfast anchor",
-            "goal": "Eat the same simple reference breakfast on Days 2, 7 and 12 to check day-to-day variability and sensor drift.",
+            "goal": (
+                f"You are already repeating one: '{anchor['description']}', eaten on {anchor['days']} "
+                f"day(s) so far. Keep having it on quiet mornings — the same meal on different days "
+                "shows day-to-day variability and sensor drift."
+                if anchor else
+                "Eat the same simple reference breakfast on Days 2, 7 and 12 to check day-to-day variability and sensor drift."),
             "status": anchor_status,
         },
         {
@@ -425,7 +602,20 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
             next_actions.append(
                 "Sensor is in its first-24h warm-up window; avoid drawing conclusions from today's readings and prepare your Day 2 standard test breakfast."
             )
-        if day_of_sensor in anchor_days:
+        if anchor:
+            rr = anchor["rise_range_mmol"]
+            seen_txt = (f" Rise so far: +{rr[0]:g} to +{rr[1]:g} mmol/L." if rr and rr[0] != rr[1]
+                        else f" Rise so far: +{rr[0]:g} mmol/L." if rr else "")
+            if anchor["clean_days"] >= _ANCHOR_TARGET_DAYS:
+                next_actions.append(
+                    f"Anchor breakfast '{anchor['description']}' has {anchor['clean_days']} clean days — enough to compare.{seen_txt}")
+            else:
+                more = _ANCHOR_TARGET_DAYS - anchor["clean_days"]
+                next_actions.append(
+                    f"Your anchor breakfast is '{anchor['description']}' ({anchor['days']} day(s), "
+                    f"{anchor['clean_days']} clean).{seen_txt} Have it on {more} more quiet morning(s): "
+                    "nothing else to eat and no workout for 2 hours after.")
+        elif day_of_sensor in anchor_days:
             next_actions.append(
                 f"Day {day_of_sensor} anchor: log your standard test breakfast with no snacks or exercise for 2 hours after."
             )
@@ -437,9 +627,12 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
 
         if 2 <= day_of_sensor <= 7:
             if staples_to_repeat:
-                for st in staples_to_repeat[:3]:
+                for st in repeat_first[:3]:
+                    if anchor and meals.food_key(st["description"]) == meals.food_key(anchor["description"]):
+                        continue  # already covered by the anchor line
                     next_actions.append(
-                        f"Repeat '{st['description']}' ({st['servings_needed']} more clean serving(s) needed to reach reliable status)."
+                        f"Repeat '{st['description']}' (logged {st['times_logged']}×, {st['clean_servings']} clean — "
+                        f"{st['servings_needed']} more clean serving(s) for a reliable result)."
                     )
             else:
                 next_actions.append(
@@ -447,7 +640,7 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
                 )
         elif day_of_sensor >= 8:
             if staples_to_repeat:
-                top = staples_to_repeat[0]
+                top = repeat_first[0]
                 next_actions.append(
                     f"Optional: 1 quick repeat of '{top['description']}' ({top['servings_needed']} serving(s) to reliable)."
                 )
@@ -465,6 +658,9 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
         "reliable_foods": reliable_foods,
         "phases": phases,
         "next_actions": next_actions,
+        "anchor_breakfast": anchor,
+        **({"so_far": _test_so_far(db_path, sess, start_local, today_str, since_start)}
+           if active and start_local is not None else {}),
         **({"prep_checklist": prep_checklist} if not active else {}),
     }
 

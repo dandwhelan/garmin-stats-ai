@@ -965,3 +965,90 @@ def test_page_prompt_replaces_the_description_prompt():
     assert est["carbs_g"] == 22
     sent = client.messages.calls[-1]["messages"][0]["content"]
     assert "Page text: 22 g" in sent and "do not" in sent
+
+
+# ---------------------------------------------------------------------------
+# Flags that decide whether a response is trusted
+# ---------------------------------------------------------------------------
+def _activities(db, rows):
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE IF NOT EXISTS activity_summary (activity_id INTEGER PRIMARY KEY, time TEXT, "
+                 "elapsed_duration REAL, activity_type TEXT)")
+    conn.executemany("INSERT INTO activity_summary (time, elapsed_duration, activity_type) VALUES (?, ?, ?)", rows)
+    conn.commit(); conn.close()
+
+
+def _flags(db, day="2026-11-02"):
+    out = meals.analyse(db, day, day)
+    return out["occasions"][0]["response"]["flags"], out
+
+
+def test_a_workout_after_the_peak_does_not_spoil_the_meal(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=3, meal_hours=(12,))   # peak 45 min after eating
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Banana")
+    _activities(db, [("2026-11-02T13:30:00", 1800, "strength_training")])
+    flags, out = _flags(db)
+    assert "exercise" not in flags
+    assert [f["description"] for f in out["foods"]] == ["Banana"]
+
+
+def test_a_workout_during_the_rise_still_flags_it(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=3, meal_hours=(12,))
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Banana")
+    _activities(db, [("2026-11-02T12:20:00", 1800, "running")])
+    assert "exercise" in _flags(db)[0]
+
+
+def test_a_walk_is_a_covariate_not_an_exclusion(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=3, meal_hours=(12,))
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Banana")
+    _activities(db, [("2026-11-02T12:10:00", 1800, "walking")])
+    flags, out = _flags(db)
+    assert "exercise" not in flags and out["foods"]
+
+
+def test_eating_straight_after_a_workout_is_a_low_baseline(tmp_path):
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=3, meal_hours=(12,))
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Snack mix")
+    _activities(db, [("2026-11-02T11:00:00", 1800, "running")])   # ended 11:30
+    flags, out = _flags(db)
+    assert "low_baseline" in flags and "exercise" not in flags
+    assert out["foods"] == []
+
+
+def test_a_baseline_under_four_is_flagged(tmp_path):
+    db = str(tmp_path / "m.db")
+    rows = []
+    for i in range(3 * 24 * 12):
+        t = START + timedelta(minutes=5 * i)
+        x = (t - datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)).total_seconds() / 60
+        v = 3.6 + (3.4 * math.exp(-((x - 45) ** 2) / 800) if 0 <= x <= 120 else 0)
+        rows.append({"time": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": "nightscout",
+                     "mg_dl": round(v * glucose.MGDL_PER_MMOL, 1), "sensor_id": "A"})
+    glucose.upsert_readings(db, rows)
+    _meal(db, datetime(2026, 11, 2, 12, 0), "Snack mix")
+    assert "low_baseline" in _flags(db)[0]
+    assert "low_baseline" in meals.CONFOUNDING_FLAGS
+
+
+def test_unlogged_rises_follow_the_my_day_answers(tmp_path):
+    from garmin_insights.insights import day_review
+
+    db = str(tmp_path / "m.db")
+    _seed_curve(db, START, days=4, meal_hours=(9, 15))   # nothing logged: both are unlogged rises
+    before = meals.analyse(db, "2026-11-02", "2026-11-03")["unlogged_rises"]
+    assert len(before) == 4 and all("said" not in u for u in before)
+    day_review.save_answer(db, "2026-11-02", "glucose_rise-0900", kind="glucose_rise", moment_time="09:00",
+                           choice="Ate something", note="toast")
+    day_review.save_answer(db, "2026-11-02", "glucose_rise-1500", kind="glucose_rise", moment_time="15:00",
+                           choice="Stress")
+    after = meals.analyse(db, "2026-11-02", "2026-11-03")["unlogged_rises"]
+    day2 = [u for u in after if u["start"].startswith("2026-11-02")]
+    # The one put down to stress is no longer asked about; the one that was
+    # food stays, carrying what was said, so it can be logged.
+    assert len(day2) == 1 and day2[0]["said"] == "Ate something — toast"
+    assert len([u for u in after if u["start"].startswith("2026-11-03")]) == 2

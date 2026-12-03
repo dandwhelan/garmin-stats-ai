@@ -568,3 +568,37 @@ def test_swap_spec_matches_description_variants(tmp_path):
     _log_meal(db, datetime(2026, 11, 3, 12, 0), "Salad")
     on, elig = suggestions.resolve_meal_behavior_dates(db, "swap:white rice & chicken", "2026-11-01", "2026-11-03")
     assert on == {"2026-11-03"}  # only the day the food was NOT eaten
+
+
+def test_sensor_plan_finds_the_breakfast_actually_repeated_and_sums_up_the_test(tmp_path):
+    db = str(tmp_path / "plan.db")
+    start_dt = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
+    spikes = [(datetime(2026, 11, d, 8, 0, tzinfo=timezone.utc), amp, 0.0) for d, amp in ((2, 2.9), (3, 3.1))]
+    spikes.append((datetime(2026, 11, 3, 13, 0, tzinfo=timezone.utc), 4.0, 0.0))
+    _seed_day_curve(db, start_dt, days=5, spikes=spikes)
+    for d in (2, 3):
+        _log_meal(db, datetime(2026, 11, d, 8, 0), "Yogurt and granola")
+        _log_meal(db, datetime(2026, 11, d, 8, 5), "Latte")          # same sitting
+    _log_meal(db, datetime(2026, 11, 3, 13, 0), "A one-off pub lunch")
+    _log_meal(db, datetime(2026, 11, 1, 9, 0), "Toast")              # the sensor's first day
+
+    plan = suggestions.sensor_plan(db, today="2026-11-05")
+    anchor = plan["anchor_breakfast"]
+    assert anchor["description"] == "Yogurt and granola + Latte" and anchor["days"] == 2
+    assert plan["next_actions"][0].startswith("Your anchor breakfast is 'Yogurt and granola + Latte'")
+    phase = next(p for p in plan["phases"] if "anchor" in p["name"].lower())
+    assert phase["status"] == "current" and "already repeating" in phase["goal"]
+    # The breakfast eaten twice ranks above the lunch eaten once, and the
+    # one-off is not put on the to-do list.
+    assert plan["staples_to_repeat"][0]["description"] == "Yogurt and granola + Latte"
+    assert plan["staples_to_repeat"][0]["times_logged"] == 2
+    assert not any("pub lunch" in a for a in plan["next_actions"])
+
+    so_far = plan["so_far"]
+    assert [d["day"] for d in so_far["days"]] == [1, 2, 3, 4, 5]
+    assert so_far["days"][0]["status"] == "sensor_warmup" and so_far["days"][1]["tir_pct"] is not None
+    assert so_far["sittings"] == 4 and so_far["measured"] == 3
+    assert so_far["top_rises"][0]["description"] == "A one-off pub lunch"
+    assert [len(r["servings"]) for r in so_far["repeats"]] == [2]
+    assert so_far["missing"] == [{"eaten_at": "2026-11-01T09:00", "description": "Toast",
+                                  "why": "sensor's first day"}]

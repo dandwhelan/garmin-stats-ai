@@ -262,3 +262,23 @@ def test_too_hot_or_cold_is_not_an_illness():
     assert day_tags.tag_for("Too hot / cold", "") == "hot_cold"
     assert day_tags.tag_for("", "Got a cold") == "illness"
     assert day_tags.tag_for("", "Lying on my arm") == "sensor_artefact"
+
+
+def test_small_samples_show_counts_not_percentages(tmp_path):
+    db = _db(tmp_path)
+    _answers(db, [(0, "wake", f"0{i}:00", "Awake", c, "")
+                  for i, c in enumerate(["Too hot / cold", "Too hot / cold", "Noise"], start=1)])
+    lines = day_tags.patterns(db)["lines"]
+    wake = next(l for l in lines if l.startswith("Night-time wakes"))
+    assert "2× of 3" in wake and "%" not in wake
+
+
+def test_a_rise_after_a_sensor_pressure_low_is_not_a_pattern(tmp_path):
+    db = _db(tmp_path)
+    _answers(db, [
+        (0, "glucose_low", "02:00", "Glucose low 3.0", "Lying on the sensor", ""),
+        (0, "glucose_rise", "02:30", "Glucose rise to 6.0", "Not sure", ""),
+        (0, "glucose_rise", "13:00", "Glucose rise to 9.0", "Ate something", ""),
+    ])
+    kinds = day_tags.patterns(db)["kinds"]
+    assert kinds["glucose_rise"]["n"] == 1 and kinds["glucose_low"]["n"] == 1
