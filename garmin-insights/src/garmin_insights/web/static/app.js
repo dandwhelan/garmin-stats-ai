@@ -2670,8 +2670,9 @@ const MEAL_FLAG_LABELS = {
   late_log: 'logged late',
   low_baseline: 'started from a low',
   partial: 'gap in readings',
+  incomplete: 'readings cut off — the rise is at least this',
 };
-const MEAL_FLAGS_UNTRUSTED = new Set(['overlap', 'exercise', 'late_log', 'low_baseline']);
+const MEAL_FLAGS_UNTRUSTED = new Set(['overlap', 'exercise', 'late_log', 'low_baseline', 'incomplete']);
 function _mealFlagText(flags) {
   return (flags || []).map(f => MEAL_FLAG_LABELS[f] || f).join(', ');
 }
@@ -2736,7 +2737,7 @@ function renderMealResponses(data, insights = null) {
       if ((m.carb_sources || []).length) ctx.push(m.carb_sources.join(', '));
       return `<tr><td>${escapeHtml(m.eaten_at.slice(5, 16).replace('T', ' '))}</td>` +
         `<td class="meal-name">${escapeHtml(String(m.description))}${ctx.length ? `<small class="meal-ctx">${escapeHtml(ctx.join(' · '))}</small>` : ''}</td>` +
-        `<td>${m.carbs_g ?? '–'}</td><td>+${rise}</td><td>${r.time_to_peak_min}′</td>` +
+        `<td>${m.carbs_g ?? '–'}</td><td>${(r.flags || []).includes('incomplete') ? '≥ ' : ''}+${rise}</td><td>${r.time_to_peak_min}′</td>` +
         `<td>${iauc}</td><td>${dipVal != null ? (dipVal > 0 ? '−' + dipVal : '0') : '–'}</td>` +
         `<td class="meal-flags${(r.flags || []).some(f => MEAL_FLAGS_UNTRUSTED.has(f)) ? ' untrusted' : ''}">${escapeHtml(_mealFlagText(r.flags))}</td></tr>`;
     }).join('');
@@ -3449,6 +3450,7 @@ function _markUsualTiles() {
 function _habitLead(habits) {
   if (habits.basis === 'weekdays') return 'On weekdays you usually eat around';
   if (habits.basis === 'weekend') return 'At weekends you usually eat around';
+  if (habits.basis === 'all') return 'You usually eat around';
   return `${habits.weekday}s you usually eat around`;
 }
 

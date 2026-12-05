@@ -42,6 +42,7 @@ from garmin_insights.stats_utils import scipy_stats
 logger = logging.getLogger(__name__)
 
 MIN_MODEL_MEALS = 30
+_SPIKE_FOOD_MARGIN_MMOL = 0.5   # above the median of the user's other clean meals
 SENSOR_LIFETIME_DAYS = 14
 _WALK_ACTIVITY_KEYWORDS = (
     "walk", "stroll", "hiking", "hike", "yoga", "stretch", "pilates", "mobility", "light",
@@ -991,10 +992,23 @@ def generate_suggestions(
     # ------------------------------------------------------------------
     # 2. high_dip_or_spike_food
     # ------------------------------------------------------------------
+    # "Large" is judged against this person's other meals: a food that rises
+    # as much as everything else they eat is not worth swapping, and their
+    # everyday breakfast used to be flagged only for being the first food
+    # with three clean servings.
+    def _stands_out(f: dict[str, Any]) -> bool:
+        rise = f.get("median_rise_mmol") or 0.0
+        if rise < 2.5:
+            return False
+        key = meals.food_key(f["description"])
+        others = [m["response"]["rise_mmol"] for m in clean_meals
+                  if meals.food_key(m["description"]) != key]
+        return len(others) < 3 or rise >= float(np.median(others)) + _SPIKE_FOOD_MARGIN_MMOL
+
     flagged_foods = [
         f for f in foods
         if f.get("reliable") and (
-            (f.get("median_rise_mmol") or 0.0) >= 2.5
+            _stands_out(f)
             or (f.get("median_dip_mmol") is not None and f["median_dip_mmol"] >= 0.5)
         )
     ]
