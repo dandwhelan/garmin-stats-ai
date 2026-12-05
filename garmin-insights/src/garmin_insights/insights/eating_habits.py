@@ -45,6 +45,7 @@ _WITH_MIN_SHARE = 0.4
 # A weekday slot is a habit once it has been seen this often.
 _HABIT_MIN_N = 2
 _HABIT_MIN_SHARE = 0.4
+_KIND_MIN_DAYS = 2      # logged weekdays (or weekend days) before they stand alone
 
 SLOTS = ("morning", "midday", "afternoon", "evening", "late")
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -292,7 +293,12 @@ def eating_habits(db_path: str, at: str | None = None, days: int = HABIT_DAYS) -
     basis = "weekday"
     if not habits:
         # One Thursday is not a habit; the same kind of day pooled may be.
+        # A single logged weekend day is not a weekend habit either: with
+        # under two days of this kind, every logged day is pooled.
         kind = [d for d in range(7) if (d >= 5) == (w >= 5)]
+        basis = "weekend" if w >= 5 else "weekdays"
+        if sum(len(logged_days.get(d, ())) for d in kind) < _KIND_MIN_DAYS:
+            kind, basis = list(range(7)), "all"
         n_days = sum(len(logged_days.get(d, ())) for d in kind)
         for slot in SLOTS:
             times = [t for d in kind for t in slots.get(d, {}).get(slot, [])]
@@ -305,7 +311,6 @@ def eating_habits(db_path: str, at: str | None = None, days: int = HABIT_DAYS) -
                     "share": round(n_dates / n_days, 2),
                     "logged": slot in today_slots,
                 })
-        basis = "weekend" if w >= 5 else "weekdays"
     now_h = _hour(when)
     upcoming = [e for e in habits if not e["logged"]
                 and int(e["time"][:2]) + int(e["time"][3:]) / 60 >= now_h - 1]

@@ -41,6 +41,8 @@ _SOURCE_WORDS: dict[str, tuple[str, ...]] = {
     "sweets": ("chocolate", "honeycomb", "cake", "biscuit", "biscuits", "cookie", "dessert",
                "pastry", "croissant", "muffin", "ice cream", "honey", "jam", "sweets", "doughnut",
                "flapjack", "brownie"),
+    "alcohol": ("beer", "ale", "lager", "stout", "cider", "wine", "prosecco", "ipa",
+                "gin", "whisky", "vodka", "rum", "cocktail"),
     "sweet_drink": ("kombucha", "soda", "juice", "cola", "smoothie", "lemonade", "squash"),
 }
 # Phrases whose words would otherwise be read as another source.
@@ -53,7 +55,7 @@ _NOT_WHAT_THEY_SOUND_LIKE = (
 _SOURCE_LABELS = {
     "bread": "Bread & wraps", "rice_pasta": "Rice & pasta", "cereal_oats": "Cereal & oats",
     "potato": "Potato", "fruit": "Fruit", "legumes": "Beans & lentils", "dairy": "Milk & yogurt",
-    "sweets": "Sweets & pastry", "sweet_drink": "Sweet drinks",
+    "sweets": "Sweets & pastry", "alcohol": "Beer, wine & spirits", "sweet_drink": "Sweet drinks",
 }
 _SOURCE_RE = {
     key: re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b", re.IGNORECASE)

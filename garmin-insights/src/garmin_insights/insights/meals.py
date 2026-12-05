@@ -70,6 +70,7 @@ _BASELINE_MIN = 30
 _PEAK_WINDOW_MIN = 120
 _DIP_WINDOW = (120, 240)
 _MIN_WINDOW_COVERAGE = 0.6
+_INCOMPLETE_MIN_SPAN = 20   # minutes of readings a cut-short response still needs
 # A dip only counts when it is a real fall below baseline, not sensor noise.
 _DIP_MIN_MMOL = 0.3
 RELIABLE_SERVINGS = 3
@@ -84,7 +85,7 @@ RELIABLE_SERVINGS = 3
 #   low_baseline — eaten from a low (baseline under 4.0, or within an hour of
 #              finishing a workout): the climb back to normal is counted as
 #              the food's rise, so 3.5 g of carbs can look like +3.4
-CONFOUNDING_FLAGS = frozenset({"overlap", "exercise", "late_log", "low_baseline"})
+CONFOUNDING_FLAGS = frozenset({"overlap", "exercise", "late_log", "low_baseline", "incomplete"})
 _LOW_BASELINE_MMOL = 4.0
 _POST_WORKOUT_MIN = 60
 
@@ -120,6 +121,7 @@ _trapezoid = getattr(np, "trapezoid", None) or np.trapz  # numpy<2 fallback
 _UNLOGGED_RISE_MMOL = 2.0
 _UNLOGGED_WITHIN_MIN = 60
 _UNLOGGED_MEAL_GAP_MIN = 60
+_UNLOGGED_LATE_LOG_MIN = 15
 _UNLOGGED_HOURS = (6, 23)
 
 
@@ -982,7 +984,20 @@ def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float) -> di
         if diffs.size:
             interval_min = float(np.clip(np.median(diffs), 1.0, 15.0))
     expected = _PEAK_WINDOW_MIN / interval_min
-    if pre.empty or len(post) < max(3, _MIN_WINDOW_COVERAGE * expected):
+    # A gap in the readings used to drop the meal altogether — including a
+    # lunch whose peak was already on record before the sensor cut out. Keep
+    # what was seen as a lower bound, marked ``incomplete`` so it is shown
+    # but never ranked.
+    incomplete = False
+    if pre.empty:
+        # No reading before eating: the first ones after it stand in, which
+        # can only understate the rise.
+        pre = _window(curve, t0, 0, _BASELINE_MIN).iloc[:3]
+        incomplete = True
+    if len(post) < max(3, _MIN_WINDOW_COVERAGE * expected):
+        incomplete = True
+    if pre.empty or len(post) < 3 or (
+            incomplete and (post.index[-1] - post.index[0]).total_seconds() / 60 < _INCOMPLETE_MIN_SPAN):
         return None
     baseline = float(pre.median())
     peak_t = post.idxmax()
@@ -1003,7 +1018,9 @@ def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float) -> di
         dip = baseline - low
         out["dip_mmol"] = round(dip, 1) if dip >= _DIP_MIN_MMOL else 0.0
         out["dip_min_after"] = int(round((late.idxmin() - t0).total_seconds() / 60))
-    if len(post) < 0.85 * expected:
+    if incomplete:
+        out["incomplete"] = True
+    elif len(post) < 0.85 * expected:
         out["partial"] = True
     if out["time_to_peak_min"] <= 10 and out["rise_mmol"] >= 0.5:
         out["late_log"] = True
@@ -1217,6 +1234,8 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
             flags.append("low_baseline")
         if resp.pop("partial", False):
             flags.append("partial")
+        if resp.pop("incomplete", False):
+            flags.append("incomplete")
         if resp.pop("late_log", False):
             flags.append("late_log")
         resp["flags"] = flags
@@ -1725,6 +1744,10 @@ def unlogged_rises(curve: pd.Series, meal_times: list[pd.Timestamp],
             continue
         k = int(np.argmax(ahead))
         peak_t = idx[i + 1 + k]
+        # A meal logged while this was climbing (or a few minutes after the
+        # peak — people log once they have eaten) is the cause, not a miss.
+        if any(t <= mt <= peak_t + pd.Timedelta(minutes=_UNLOGGED_LATE_LOG_MIN) for mt in meal_times):
+            continue
         ahead = pd.Series(ahead)
         if any(a <= peak_t and b >= t - pd.Timedelta(minutes=30) for a, b in activities):
             continue  # hard training raises glucose too
