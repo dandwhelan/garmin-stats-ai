@@ -2670,6 +2670,7 @@ const MEAL_FLAG_LABELS = {
   late_log: 'logged late',
   low_baseline: 'started from a low',
   partial: 'gap in readings',
+  cut_short: 'measured up to the next meal',
   incomplete: 'readings cut off — the rise is at least this',
 };
 const MEAL_FLAGS_UNTRUSTED = new Set(['overlap', 'exercise', 'late_log', 'low_baseline', 'incomplete']);
@@ -2717,7 +2718,10 @@ function renderMealResponses(data, insights = null) {
     const r0 = _gluNum(f.rise_range_mmol?.[0], unit);
     const r1 = _gluNum(f.rise_range_mmol?.[1], unit);
     const dip = f.median_dip_mmol ? ` · dip −${_gluNum(f.median_dip_mmol, unit, f.median_dip_mgdl)}` : '';
-    return `<div class="meal-food"><b>${escapeHtml(String(f.description))}</b>` +
+    const also = (f.also_logged_as || []).length
+      ? ` title="Also logged as: ${escapeHtml(f.also_logged_as.join('; '))}"` : '';
+    const merged = also ? ` <span class="meal-ctx">+${f.also_logged_as.length} similar</span>` : '';
+    return `<div class="meal-food"${also}><b>${escapeHtml(String(f.description))}${merged}</b>` +
       `<small>rise +${rise} ${escapeHtml(unit)} (${r0}–${r1})${dip}` +
       ` · ${f.servings}× ${f.reliable ? '✓ reliable' : '(needs 3)'}</small></div>`;
   }).join('');

@@ -141,7 +141,10 @@ def test_overlap_and_exercise_flags_excluded_from_foods(tmp_path):
     conn.commit(); conn.close()
     out = meals.analyse(db, "2026-11-02", "2026-11-02")
     flags = {m["description"]: m["response"]["flags"] for m in out["meals"]}
-    assert "overlap" in flags["Pasta"] and "exercise" in flags["Pasta"]
+    # The cake came after the pasta's peak, so it cannot have caused it: the
+    # pasta is spoiled by the workout alone, the cake by the pasta before it.
+    assert "exercise" in flags["Pasta"] and "overlap" not in flags["Pasta"]
+    assert "overlap" in flags["Cake"]
     assert out["foods"] == []
 
 

@@ -87,6 +87,11 @@ RELIABLE_SERVINGS = 3
 #              the food's rise, so 3.5 g of carbs can look like +3.4
 CONFOUNDING_FLAGS = frozenset({"overlap", "exercise", "late_log", "low_baseline", "incomplete"})
 _LOW_BASELINE_MMOL = 4.0
+# A logged row under this many grams of carbs does not count as another meal
+# when deciding ``overlap``; food eaten later needs about this long to reach
+# the blood, so a peak before then belongs to the earlier meal.
+_NEGLIGIBLE_CARBS_G = 5.0
+_ABSORB_LAG_MIN = 10
 _POST_WORKOUT_MIN = 60
 
 # Rows logged within this many minutes of the first one are one sitting
@@ -103,17 +108,92 @@ WALK_STEPS_THRESHOLD = 1000
 
 # Words that don't change what a meal is, so "Skyr, kefir & granola" and
 # "skyr with kefir and granola" group as one food.
-_FOOD_STOPWORDS = frozenset({"a", "an", "and", "the", "with", "of", "some", "plus", "my"})
+_FOOD_STOPWORDS = frozenset({"a", "an", "and", "the", "with", "of", "some", "plus", "my", "on", "in"})
+# How much there was or how it was served — not what it was. A photo estimate
+# writes "One medium red-yellow apple" where a typed log says "Pink lady apple".
+_FOOD_AMOUNT_WORDS = frozenset({
+    "one", "two", "three", "four", "single", "whole", "half", "small", "medium", "large", "big",
+    "handful", "slice", "piece", "portion", "serving", "bowl", "cup", "glass", "mug", "plate",
+    "homemade", "fresh", "cooked", "x",
+})
+_FOOD_SPELLINGS = {"yoghurt": "yogurt", "berries": "berry", "tomatoes": "tomato",
+                   "potatoes": "potato", "crisps": "crisps", "chips": "chips", "oats": "oats",
+                   "hummus": "hummus", "houmous": "hummus", "couscous": "couscous"}
+# A piece of fruit is the same food whatever its variety or colour.
+_PLAIN_FRUIT = frozenset({"apple", "banana", "kiwi", "pear", "orange", "satsuma", "clementine",
+                          "plum", "peach", "nectarine", "mango"})
+_FRUIT_VARIETY_WORDS = frozenset({
+    "pink", "lady", "red", "yellow", "green", "golden", "delicious", "gala", "braeburn", "jazz",
+    "fuji", "granny", "smith", "royal", "cox", "conference", "ripe", "fruit",
+})
+# Two descriptions sharing this much of their wording are one food ("Yogurt
+# with granola + Latte" and "Yogurt with granola and berries + Latte") unless
+# their carbs say otherwise.
+_FOOD_MERGE_JACCARD = 0.75
+_FOOD_MERGE_CARB_RATIO = 0.7
+
+
+def _food_token(token: str) -> str:
+    """Spelling and plural folded: "yoghurts" and "yogurt" are one word."""
+    if token in _FOOD_SPELLINGS:
+        return _FOOD_SPELLINGS[token]
+    if len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us", "is")):
+        token = token[:-1]
+    return _FOOD_SPELLINGS.get(token, token)
 
 
 def food_key(description: str) -> str:
-    """Grouping key for a meal description: case, punctuation, filler words
-    and word order are ignored. Falls back to the lower-cased text when the
-    description is nothing but filler."""
+    """Grouping key for a meal description: case, punctuation, filler words,
+    amounts ("one medium", "40g", "×3"), plurals and word order are ignored,
+    and a plain piece of fruit is keyed by the fruit alone. Falls back to the
+    lower-cased text when the description is nothing but filler."""
     text = str(description or "").lower().replace("&", " and ").replace("+", " plus ")
-    tokens = re.findall(r"[a-z0-9]+", text)
-    kept = sorted({t for t in tokens if t not in _FOOD_STOPWORDS})
-    return " ".join(kept) or text.strip()
+    tokens = [t for t in re.findall(r"[a-z0-9]+", text) if t not in _FOOD_STOPWORDS]
+    named = {_food_token(t) for t in tokens
+             if t not in _FOOD_AMOUNT_WORDS and not re.fullmatch(r"\d+(?:g|kg|ml|cl|l|oz)?|x\d+", t)}
+    if not named:
+        named = set(tokens)
+    fruit = named - _FRUIT_VARIETY_WORDS
+    if len(fruit) == 1 and fruit <= _PLAIN_FRUIT:
+        named = fruit
+    return " ".join(sorted(named)) or text.strip()
+
+
+def merge_food_keys(entries: Sequence[tuple[str, float | None]]) -> dict[str, str]:
+    """``{food_key: key of the food it counts as}`` for (description, carbs)
+    pairs. Keys whose words overlap by ``_FOOD_MERGE_JACCARD`` join the
+    most-logged of them, so near-identical descriptions are ranked as one
+    food — unless both have carbs and those differ by more than 30%, which
+    means they are not the same plate."""
+    count: dict[str, int] = {}
+    carbs: dict[str, list[float]] = {}
+    for description, c in entries:
+        k = food_key(description)
+        count[k] = count.get(k, 0) + 1
+        if c is not None:
+            carbs.setdefault(k, []).append(float(c))
+    heads: list[tuple[str, set[str], float | None]] = []
+    out: dict[str, str] = {}
+    for k in sorted(count, key=lambda x: (-count[x], x)):
+        words = set(k.split())
+        c = float(np.median(carbs[k])) if k in carbs else None
+        for head, head_words, head_c in heads:
+            if len(words & head_words) / len(words | head_words) < _FOOD_MERGE_JACCARD:
+                continue
+            if c and head_c and min(c, head_c) / max(c, head_c) < _FOOD_MERGE_CARB_RATIO:
+                continue
+            out[k] = head
+            break
+        else:
+            heads.append((k, words, c))
+            out[k] = k
+    return out
+
+
+def key_of(item: dict[str, Any]) -> str:
+    """The food a sitting or food-summary row counts as: the merged key
+    ``analyse`` attached, else the plain key of its description."""
+    return item.get("food_key") or food_key(item.get("description") or "")
 
 _trapezoid = getattr(np, "trapezoid", None) or np.trapz  # numpy<2 fallback
 
@@ -970,10 +1050,15 @@ def _window(curve: pd.Series, t0: pd.Timestamp, a_min: float, b_min: float) -> p
                  (curve.index <= t0 + pd.Timedelta(minutes=b_min))]
 
 
-def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float) -> dict[str, Any] | None:
-    """Response metrics for one meal from a clean local-time glucose curve (mmol/L)."""
+def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float,
+                  until_min: float | None = None) -> dict[str, Any] | None:
+    """Response metrics for one meal from a clean local-time glucose curve (mmol/L).
+
+    ``until_min`` ends the rise window early (the next meal arrived): peak and
+    iAUC are measured up to there and no dip is reported."""
+    peak_window = min(_PEAK_WINDOW_MIN, until_min) if until_min else _PEAK_WINDOW_MIN
     pre = _window(curve, t0, -_BASELINE_MIN, 0)
-    post = _window(curve, t0, 0, _PEAK_WINDOW_MIN)
+    post = _window(curve, t0, 0, peak_window)
     # Use the spacing of the readings around THIS meal: a window-wide median
     # (1 min once Juggluco data exists) would reject meals that fall in a
     # 15-min LibreView-only stretch for "too few points".
@@ -983,7 +1068,7 @@ def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float) -> di
         diffs = diffs[diffs > 0]
         if diffs.size:
             interval_min = float(np.clip(np.median(diffs), 1.0, 15.0))
-    expected = _PEAK_WINDOW_MIN / interval_min
+    expected = peak_window / interval_min
     # A gap in the readings used to drop the meal altogether — including a
     # lunch whose peak was already on record before the sensor cut out. Keep
     # what was seen as a lower bound, marked ``incomplete`` so it is shown
@@ -1013,7 +1098,7 @@ def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float) -> di
         "iauc_mmol_h": round(iauc, 2),
     }
     late = _window(curve, t0, *_DIP_WINDOW)
-    if len(late) >= max(3, _MIN_WINDOW_COVERAGE * (_DIP_WINDOW[1] - _DIP_WINDOW[0]) / interval_min):
+    if not until_min and len(late) >= max(3, _MIN_WINDOW_COVERAGE * (_DIP_WINDOW[1] - _DIP_WINDOW[0]) / interval_min):
         low = float(late.min())
         dip = baseline - low
         out["dip_mmol"] = round(dip, 1) if dip >= _DIP_MIN_MMOL else 0.0
@@ -1105,6 +1190,11 @@ def _spearman_r_p(
         return None, None, n
     r_f = float(np.corrcoef(rx, ry)[0, 1])
     return (None if np.isnan(r_f) else r_f), None, n
+
+
+def _negligible(row: dict[str, Any]) -> bool:
+    carbs = row.get("carbs_g")
+    return carbs is not None and float(carbs) < _NEGLIGIBLE_CARBS_G
 
 
 def _group_occasions(times: Sequence[pd.Timestamp]) -> list[list[int]]:
@@ -1214,8 +1304,22 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
         if resp is None:
             continue
         flags = []
-        if any(abs((t - t0).total_seconds()) / 60 < _PEAK_WINDOW_MIN and j not in inside
-               for j, t in enumerate(times)):
+        # Other sittings inside the 2 h rise window. A row with next to no
+        # carbs (a tea, a few nuts) cannot move glucose and is ignored. A
+        # meal eaten AFTER this one's peak cannot have caused that peak, so
+        # the rise stands — measured up to when the later food could arrive.
+        near = [(t - t0).total_seconds() / 60 for j, t in enumerate(times)
+                if j not in inside and not _negligible(meals[j])]
+        before = [g for g in near if -_PEAK_WINDOW_MIN < g <= 0]
+        after = [g for g in near if 0 < g < _PEAK_WINDOW_MIN]
+        if after and not before and resp["time_to_peak_min"] <= min(after) + _ABSORB_LAG_MIN:
+            cut = meal_response(curve, t0, interval, until_min=min(after) + _ABSORB_LAG_MIN)
+            if cut is not None and not cut.get("incomplete"):
+                resp = cut
+                flags.append("cut_short")
+            else:
+                flags.append("overlap")
+        elif before or after:
             flags.append("overlap")
         # A later meal/snack 2–4 h after eating lands in the dip window and
         # lifts (or masks) the dip; the rise is still valid, the dip is not.
@@ -1248,6 +1352,9 @@ def analyse(db_path: str, start: str, end: str) -> dict[str, Any]:
     # Context a carb count cannot see: carb source, gap since the last meal,
     # carbs per protein. Rows of a sitting show the sitting's values.
     meal_factors.annotate(occasions)
+    merged = merge_food_keys([(o.get("description") or "", o.get("carbs_g")) for o in occasions])
+    for occ in occasions:
+        occ["food_key"] = merged[food_key(occ.get("description") or "")]
     for occ in occasions:
         ctx = {k: occ[k] for k in ("carb_sources", "hours_since_meal", "carbs_per_protein") if k in occ}
         for it in occ.get("items") or []:
@@ -1320,7 +1427,7 @@ def sluggishness_analysis(meals: list[dict[str, Any]]) -> dict[str, Any]:
         c = m.get("post_meal_checkin")
         if not c or c.get("energy") is None:
             continue
-        key = food_key(m["description"])
+        key = key_of(m)
         food_groups.setdefault(key, []).append(m)
         food_names.setdefault(key, m["description"].strip())
 
@@ -1366,22 +1473,26 @@ def food_summary(meals: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     groups: dict[str, list[dict[str, Any]]] = {}
     by_bucket: dict[str, dict[str, list[dict[str, Any]]]] = {}
-    names: dict[str, str] = {}
+    said: dict[str, list[str]] = {}
     for m in meals:
         r = m.get("response")
         if not r or set(r.get("flags", [])) & CONFOUNDING_FLAGS:
             continue
-        key = food_key(m["description"])
+        key = key_of(m)
         groups.setdefault(key, []).append(r)
-        names.setdefault(key, m["description"].strip())
+        said.setdefault(key, []).append(m["description"].strip())
         if m.get("eaten_at"):
             bucket = _time_bucket(m["eaten_at"])
             by_bucket.setdefault(key, {}).setdefault(bucket, []).append(r)
     out = []
     for key, rs in groups.items():
         dips = [r["dip_mmol"] for r in rs if "dip_mmol" in r]
+        # Named as it is most often logged; the other wordings ride along.
+        wordings = sorted(set(said[key]), key=lambda d: (-said[key].count(d), said[key].index(d)))
         item: dict[str, Any] = {
-            "description": names[key],
+            "description": wordings[0],
+            "food_key": key,
+            "keys": sorted({food_key(d) for d in wordings}),
             "servings": len(rs),
             "median_rise_mmol": round(float(np.median([r["rise_mmol"] for r in rs])), 1),
             "median_iauc_mmol_h": round(float(np.median([r["iauc_mmol_h"] for r in rs])), 2),
@@ -1412,6 +1523,11 @@ def food_summary(meals: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     tod[b2]["median_rise_mmol"] - tod[b1]["median_rise_mmol"], 1
                 ),
             }
+        # A sitting's rows in another order is not another wording.
+        parts = lambda d: sorted(d.split(" + "))  # noqa: E731
+        others = [d for d in wordings[1:] if parts(d) != parts(wordings[0])]
+        if others:
+            item["also_logged_as"] = others
         out.append(item)
     out.sort(key=lambda f: (-f["median_rise_mmol"], f["description"]))
     return out

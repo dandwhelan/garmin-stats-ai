@@ -28,10 +28,10 @@ _SOURCE_WORDS: dict[str, tuple[str, ...]] = {
               "wrap", "tortilla", "taco", "tacos", "burrito", "pitta", "pita", "naan", "chapati",
               "bun", "roll", "baguette", "panini", "pizza", "brioche", "burger", "flatbread"),
     "rice_pasta": ("rice", "risotto", "pasta", "spaghetti", "noodle", "noodles", "lasagne",
-                   "couscous", "quinoa", "gnocchi", "ramen", "macaroni"),
+                   "couscous", "quinoa", "gnocchi", "ramen", "macaroni", "bibimbap", "paella", "biryani"),
     "cereal_oats": ("oats", "oat", "porridge", "granola", "muesli", "cereal", "cornflake",
                     "cornflakes", "weetabix"),
-    "potato": ("potato", "potatoes", "fries", "mash", "wedges", "crisps", "hash brown", "roasties"),
+    "potato": ("potato", "potatoes", "chips", "fries", "mash", "wedges", "crisps", "hash brown", "roasties"),
     "fruit": ("apple", "banana", "kiwi", "berries", "raspberries", "blueberries", "strawberries",
               "orange", "satsuma", "clementine", "grapes", "mango", "pear", "melon", "pineapple",
               "fruit", "dates", "raisins", "peach", "plum"),
@@ -40,17 +40,19 @@ _SOURCE_WORDS: dict[str, tuple[str, ...]] = {
     "dairy": ("latte", "cappuccino", "flat white", "milk", "yogurt", "yoghurt", "skyr", "kefir"),
     "sweets": ("chocolate", "honeycomb", "cake", "biscuit", "biscuits", "cookie", "dessert",
                "pastry", "croissant", "muffin", "ice cream", "honey", "jam", "sweets", "doughnut",
-               "flapjack", "brownie"),
+               "flapjack", "brownie", "pudding", "sponge", "toffee", "drizzle"),
     "alcohol": ("beer", "ale", "lager", "stout", "cider", "wine", "prosecco", "ipa",
                 "gin", "whisky", "vodka", "rum", "cocktail"),
     "sweet_drink": ("kombucha", "soda", "juice", "cola", "smoothie", "lemonade", "squash"),
 }
 # Phrases whose words would otherwise be read as another source.
 _NOT_WHAT_THEY_SOUND_LIKE = (
-    (r"\btortilla chips\b", "corn chips"),       # not a wrap
+    (r"\btortilla chips\b", "corn snack"),       # not a wrap, not potato
     (r"\bmilk chocolate\b", "chocolate"),        # not a milk drink
     (r"\b(?:peanut|almond|nut) butter\b", "nut spread"),
-    (r"\b(?:yorkshire pudding)s?\b", "batter pudding"),
+    (r"\b(?:yorkshire|black|white) puddings?\b", "savoury side"),
+    # honey as a glaze or flavour on meat is not a dessert
+    (r"\bhoney(?= (?:chipolatas?|sausages?|roast|roasted|glazed|mustard)\b)", "glazed"),
 )
 _SOURCE_LABELS = {
     "bread": "Bread & wraps", "rice_pasta": "Rice & pasta", "cereal_oats": "Cereal & oats",

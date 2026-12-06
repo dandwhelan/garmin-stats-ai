@@ -330,7 +330,7 @@ def _anchor_breakfast(occasions: list[dict[str, Any]]) -> dict[str, Any] | None:
         except ValueError:
             continue
         if hour < _ANCHOR_BEFORE_HOUR:
-            groups.setdefault(meals.food_key(o["description"]), []).append(o)
+            groups.setdefault(meals.key_of(o), []).append(o)
     best = max(groups.values(), key=lambda g: (len({o["eaten_at"][:10] for o in g}), g[-1]["eaten_at"]),
                default=None)
     if not best or len({o["eaten_at"][:10] for o in best}) < _ANCHOR_MIN_REPEATS:
@@ -397,7 +397,7 @@ def _test_so_far(db_path: str, sess: pd.DataFrame, start_local: datetime, today_
 
     groups: dict[str, list[dict[str, Any]]] = {}
     for o in measured:
-        groups.setdefault(meals.food_key(o["description"]), []).append(o)
+        groups.setdefault(meals.key_of(o), []).append(o)
     repeats = [{"description": g[-1]["description"], "servings": [row(o) for o in g]}
                for g in groups.values() if len(g) >= 2]
     repeats.sort(key=lambda x: -len(x["servings"]))
@@ -489,7 +489,7 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
     logged: dict[str, int] = {}
     last_name: dict[str, str] = {}
     for o in occasions:
-        k = meals.food_key(o["description"])
+        k = meals.key_of(o)
         logged[k] = logged.get(k, 0) + 1
         last_name[k] = o["description"]
     staples_to_repeat: list[dict[str, Any]] = []
@@ -497,7 +497,7 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
     seen: set[str] = set()
     for f in meal_analysis.get("foods", []):
         servings = int(f.get("servings", 0))
-        key = meals.food_key(f["description"])
+        key = meals.key_of(f)
         seen.add(key)
         if 1 <= servings < meals.RELIABLE_SERVINGS:
             staples_to_repeat.append({
@@ -629,7 +629,7 @@ def sensor_plan(db_path: str, today: str | None = None) -> dict[str, Any]:
         if 2 <= day_of_sensor <= 7:
             if staples_to_repeat:
                 for st in repeat_first[:3]:
-                    if anchor and meals.food_key(st["description"]) == meals.food_key(anchor["description"]):
+                    if anchor and meals.key_of(st) == meals.key_of(anchor):
                         continue  # already covered by the anchor line
                     next_actions.append(
                         f"Repeat '{st['description']}' (logged {st['times_logged']}×, {st['clean_servings']} clean — "
@@ -1000,9 +1000,9 @@ def generate_suggestions(
         rise = f.get("median_rise_mmol") or 0.0
         if rise < 2.5:
             return False
-        key = meals.food_key(f["description"])
+        key = meals.key_of(f)
         others = [m["response"]["rise_mmol"] for m in clean_meals
-                  if meals.food_key(m["description"]) != key]
+                  if meals.key_of(m) != key]
         return len(others) < 3 or rise >= float(np.median(others)) + _SPIKE_FOOD_MARGIN_MMOL
 
     flagged_foods = [
@@ -1020,9 +1020,9 @@ def generate_suggestions(
 
         worst = max(flagged_foods, key=_severity)
         food_name = worst["description"]
-        food_key = meals.food_key(food_name)
-        food_meals = [m for m in clean_meals if meals.food_key(m["description"]) == food_key]
-        other_meals = [m for m in clean_meals if meals.food_key(m["description"]) != food_key]
+        food_key = meals.key_of(worst)
+        food_meals = [m for m in clean_meals if meals.key_of(m) == food_key]
+        other_meals = [m for m in clean_meals if meals.key_of(m) != food_key]
 
         use_dip = (
             worst.get("median_dip_mmol") is not None
@@ -1046,7 +1046,7 @@ def generate_suggestions(
         eff_score = min(3.0, abs(d_val)) if d_val is not None else min(3.0, _severity(worst))
 
         energy_note = ""
-        other_all_meals = [m for m in all_meals if meals.food_key(m["description"]) != food_key]
+        other_all_meals = [m for m in all_meals if meals.key_of(m) != food_key]
         food_energy = _checkin_energy_for_meals(checkins, food_meals)
         other_energy = _checkin_energy_for_meals(checkins, other_all_meals)
         if food_energy and other_energy and np.mean(food_energy) < np.mean(other_energy):
