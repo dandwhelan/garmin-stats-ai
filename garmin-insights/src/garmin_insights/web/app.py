@@ -1403,7 +1403,9 @@ def _usual_rises(db: str, user: str) -> dict[str, float]:
         result = meals.analyse(db, start, end)
         if result.get("glucose_available"):
             for f in meals.food_summary(result.get("occasions") or []):
-                out[meals.food_key(f["description"])] = f["median_rise_mmol"]
+                # every wording merged into this food shows its rise
+                for key in f.get("keys") or [meals.food_key(f["description"])]:
+                    out[key] = f["median_rise_mmol"]
     except Exception:
         logger.exception("Usual-meal rises failed")
     _usual_rise_cache[user] = (time.time(), out)
