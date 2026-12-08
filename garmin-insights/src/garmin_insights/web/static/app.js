@@ -2329,7 +2329,7 @@ function renderGlucose(data, meals = []) {
       ((ex.early_sensor || ex.compression_low || ex.user_artefact)
         ? `<span class="glucose-stat muted"><small>Excluded</small><b>${ex.early_sensor || 0} early · ${ex.compression_low || 0} compression` +
           `${ex.user_artefact ? ` · ${ex.user_artefact} you flagged` : ''}</b></span>`
-        : '');
+        : '') + _glucoseFeedWarning(data);
   }
 
   const ctx = document.getElementById('glucose-chart');
@@ -2932,12 +2932,25 @@ function setJournalSubtab(tabId) {
   });
 })();
 
+// The feed going quiet used to show as nothing at all: meals simply stopped
+// getting a response. Say so, and what to do.
+function _glucoseFeedWarning(data) {
+  const f = data?.feed;
+  if (!f || !f.stale) return '';
+  const h = f.minutes_since / 60;
+  const ago = h < 2 ? `${f.minutes_since} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`;
+  const when = String(f.last_reading || '').slice(5, 16).replace('T', ' ');
+  return `<div class="glucose-feed-warn" role="status"><b>No glucose readings for ${ago}</b> ` +
+    `(last one ${escapeHtml(when)}). Meals logged since then have no response yet. ` +
+    `Open Juggluco on your phone and check it is on the home Wi-Fi — the missed readings fill in on their own once it reconnects.</div>`;
+}
+
 function renderJournalGlucoseLive(data, meals = []) {
   const el = document.getElementById('journal-glucose-live');
   if (!el) return;
   renderJournalGlucoseChart(data, meals);
   if (!data || !data.available || !(data.series || []).length) {
-    el.innerHTML = `<span class="journal-hint">No recent CGM readings in this window.</span>`;
+    el.innerHTML = _glucoseFeedWarning(data) || `<span class="journal-hint">No recent CGM readings in this window.</span>`;
     return;
   }
   const unit = data.units || 'mmol/L';
@@ -2956,7 +2969,7 @@ function renderJournalGlucoseLive(data, meals = []) {
   } else if (data.window?.tir_pct != null) {
     chips.push(`<div class="glucose-stat"><small>In range</small><b>${data.window.tir_pct}%</b></div>`);
   }
-  el.innerHTML = chips.join('');
+  el.innerHTML = chips.join('') + _glucoseFeedWarning(data);
 }
 
 // Compact last-24h CGM chart shown by default on Journal → Glucose, so the

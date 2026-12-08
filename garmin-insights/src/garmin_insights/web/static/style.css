@@ -3126,3 +3126,8 @@ input[type="date"] { border-radius: 999px; border-color: var(--hair); background
   .myday-pending .myday-pending-row:nth-child(n+4) { display: none; }
   .myday-side h3 { margin-top: 0.5rem; }
 }
+
+/* Glucose feed gone quiet */
+.glucose-feed-warn { flex-basis: 100%; margin-top: 8px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--yellow); background: var(--warn-soft);
+  color: var(--text); font-size: 0.9rem; line-height: 1.4; }
