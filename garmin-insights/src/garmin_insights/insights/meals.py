@@ -500,6 +500,17 @@ def suggest_meals(db_path: str, query: str, limit: int = _SUGGEST_LIMIT,
     return out[:limit]
 
 
+def known_macros(db_path: str, description: str, servings: float = 1.0) -> dict[str, float]:
+    """Macros for a food this user has logged before under the same name
+    (as ``food_key`` sees it): the median per portion times ``servings``.
+    Empty when the food is new or was never logged with numbers."""
+    key = food_key(description)
+    for hit in suggest_meals(db_path, description, limit=_SUGGEST_LIMIT):
+        if hit.get("has_macros") and food_key(hit["description"]) == key:
+            return {f: round(float(hit[f]) * servings, 1) for f in MACRO_FIELDS if hit.get(f) is not None}
+    return {}
+
+
 # ---------------------------------------------------------------------------
 # Open Food Facts
 # ---------------------------------------------------------------------------

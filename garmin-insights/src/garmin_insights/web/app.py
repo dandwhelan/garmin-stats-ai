@@ -1136,7 +1136,9 @@ async def glucose_data(
     loop = asyncio.get_event_loop()
     try:
         res = await loop.run_in_executor(None, glucose.summary, bundle.agent._repo.db_path, s, e)
-        return glucose.convert_glucose_summary(res, units)
+        out = glucose.convert_glucose_summary(res, units)
+        out["feed"] = await loop.run_in_executor(None, glucose.feed_status, bundle.agent._repo.db_path)
+        return out
     except Exception as ex:
         logger.exception("Glucose query failed")
         raise HTTPException(status_code=500, detail=str(ex))
@@ -1281,13 +1283,23 @@ async def meals_save(req: MealRequest):
         if existing is None:
             raise HTTPException(status_code=404, detail="Meal not found")
         old_date = existing["date"]
+    # A new row saved with a name and no numbers ("Banana"): a food logged
+    # before gets its own usual macros rather than a hole in the day's carbs.
+    filled = False
+    if req.id is None and all(payload.get(f) is None for f in meals.MACRO_FIELDS):
+        known = await loop.run_in_executor(
+            None, meals.known_macros, db, payload.get("description") or "",
+            float(payload.get("servings") or 1))
+        if known:
+            payload.update(known)
+            filled = True
     try:
         meal_id = await loop.run_in_executor(None, meals.save_meal, db, payload, req.id)
     except ValueError as ex:
         raise HTTPException(status_code=400, detail=str(ex))
     saved = await loop.run_in_executor(None, meals.get_meal, db, meal_id)
     await loop.run_in_executor(None, _rebuild_days, bundle, saved["date"], old_date)
-    return {"id": meal_id, "meal": saved}
+    return {"id": meal_id, "meal": saved, "filled_from_history": filled}
 
 
 @app.delete("/api/meals/{meal_id}")

@@ -734,6 +734,39 @@ def day_metrics(day_df: pd.DataFrame, interval_min: float | None = None) -> dict
     return {k: val for k, val in out.items() if val is not None}
 
 
+# A live feed delivers a reading every 1-5 minutes; past this the phone has
+# stopped answering. Past the sensor's life it has simply finished.
+FEED_STALE_MIN = 45
+_FEED_SENSOR_DAYS = 15
+
+
+def feed_status(db_path: str, now: datetime | None = None) -> dict[str, Any]:
+    """When the newest reading arrived, whatever window is on screen.
+
+    ``stale`` means the feed went quiet while a sensor should still be
+    running — the fetcher logs that as a non-fatal warning nobody reads, and
+    every meal eaten meanwhile shows no response."""
+    ensure_schema(db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        row = conn.execute("SELECT MAX(time) FROM glucose_readings").fetchone()
+    finally:
+        conn.close()
+    if not row or not row[0]:
+        return {"available": False}
+    last = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    minutes = max(0, int((now - last).total_seconds() // 60))
+    return {
+        "available": True,
+        "last_reading": last.astimezone().strftime("%Y-%m-%dT%H:%M"),
+        "minutes_since": minutes,
+        "stale": FEED_STALE_MIN < minutes <= _FEED_SENSOR_DAYS * 1440,
+    }
+
+
 def _utc_window(start: str, end: str, pad_days: int = 0) -> tuple[datetime, datetime]:
     """UTC bounds that safely cover local days [start, end] (+/- 1 day for tz)."""
     s = datetime.strptime(start, "%Y-%m-%d").replace(tzinfo=timezone.utc) - timedelta(days=1 + pad_days)
