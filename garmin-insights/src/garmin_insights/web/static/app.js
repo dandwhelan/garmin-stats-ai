@@ -3923,6 +3923,15 @@ async function estimateMealPhotos(fileList) {
   }
 }
 
+// A product looked up while something is already typed is added to it —
+// unless it is the same product again (a second scan used to name the meal
+// "X + X" while keeping one portion's numbers).
+function _barcodeName(current, name) {
+  const cur = String(current || '').trim();
+  if (!cur || cur.toLowerCase().split(' + ').includes(String(name).trim().toLowerCase())) return cur || name;
+  return `${cur} + ${name}`;
+}
+
 // The barcode row sits beside the photo buttons now, not inside the drawer.
 function _showBarcodeRow(show) {
   const row = document.getElementById('meal-barcode-row');
@@ -3949,7 +3958,7 @@ async function lookupMealBarcode() {
       scaled[k] = v == null ? '' : Math.round(v * g / 10) / 10;
     }
     const desc = document.getElementById('meal-desc');
-    _fillMealForm({ ...scaled, description: desc.value.trim() ? `${desc.value.trim()} + ${p.name}` : p.name }, 'barcode');
+    _fillMealForm({ ...scaled, description: _barcodeName(desc.value, p.name) }, 'barcode');
     if (!grams) document.getElementById('meal-grams').value = g;
     const drawer = document.getElementById('meal-details-drawer');
     if (drawer) drawer.open = true;

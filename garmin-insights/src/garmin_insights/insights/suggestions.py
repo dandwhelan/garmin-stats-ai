@@ -103,6 +103,26 @@ def _cohens_d(a: list[float], b: list[float]) -> float | None:
     return d if np.isfinite(d) else None
 
 
+_MIN_ARM_FOR_RANK = 3
+_THIN_ARM_PENALTY = 0.4
+
+
+def _how_often(food: dict[str, Any], use_dip: bool) -> str:
+    """"consistently" only when every serving did it; a food that ranged from
+    +0.2 to +4.5 did not."""
+    rng = food.get("rise_range_mmol")
+    if use_dip or not rng:
+        return "typically"
+    return "consistently" if float(rng[0]) >= 2.5 else "typically"
+
+
+def _range_note(food: dict[str, Any], use_dip: bool) -> str:
+    rng = food.get("rise_range_mmol")
+    if use_dip or not rng or float(rng[0]) >= 2.5:
+        return ""
+    return f" (it ranged from +{float(rng[0]):.1f} to +{float(rng[1]):.1f})"
+
+
 def _confidence_factor(n_a: int, n_b: int, p_value: float | None) -> float:
     """Combine sample size and Welch p-value into a [0.2, 1.0] confidence factor."""
     n_total = n_a + n_b
@@ -874,11 +894,18 @@ def generate_suggestions(
         protocol: dict[str, Any],
     ) -> None:
         conf = _confidence_factor(n_a, n_b, p_value)
+        # Two meals a side is an anecdote: with a large effect size it used
+        # to outrank findings built on twenty. Keep it, ranked low, and say so.
+        thin = min(n_a, n_b) < _MIN_ARM_FOR_RANK
+        if thin:
+            conf *= _THIN_ARM_PENALTY
+            statement = f"Early signal from only {min(n_a, n_b)} meal(s) on one side — {statement[0].lower()}{statement[1:]}"
         score = round(float(effect_score) * conf * ease * urgency, 3)
         suggestions.append({
             "id": sug_id,
             "title": title,
             "statement": statement,
+            "thin_evidence": thin,
             "evidence": {
                 "n_arm_a": n_a,
                 "n_arm_b": n_b,
@@ -1059,8 +1086,8 @@ def generate_suggestions(
             sug_id="high_dip_or_spike_food",
             title=f"Test swapping {food_name}",
             statement=(
-                f"'{food_name}' consistently produced a large {kind_txt} across "
-                f"{worst['servings']} clean servings.{energy_note}"
+                f"'{food_name}' {_how_often(worst, use_dip)} produced a large {kind_txt} across "
+                f"{worst['servings']} clean servings{_range_note(worst, use_dip)}.{energy_note}"
             ),
             n_a=len(a_vals),
             n_b=len(b_vals),
