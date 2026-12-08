@@ -87,3 +87,12 @@ def test_carb_sources_from_the_review():
     assert "potato" not in src("Chilli with tortilla chips") and "bread" not in src("Chilli with tortilla chips")
     assert "sweets" in src("Sticky toffee pudding with ice cream")
     assert "sweets" not in src("Pork and honey chipolata sausages with black pudding")
+
+
+def test_suggestion_wording_matches_the_spread():
+    from garmin_insights.insights import suggestions
+    steady = {"rise_range_mmol": [3.0, 4.5]}
+    mixed = {"rise_range_mmol": [0.2, 4.5]}
+    assert suggestions._how_often(steady, False) == "consistently" and suggestions._range_note(steady, False) == ""
+    assert suggestions._how_often(mixed, False) == "typically"
+    assert suggestions._range_note(mixed, False) == " (it ranged from +0.2 to +4.5)"
