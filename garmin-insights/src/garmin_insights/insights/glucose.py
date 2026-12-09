@@ -68,6 +68,8 @@ _COMPRESSION_DROP_MMOL = 1.5
 # pressure dips to 3.0-3.3 were never caught and were counted as lows.
 _COMPRESSION_DROP_LOW_MMOL = 1.0
 _COMPRESSION_MIN_RATE = 0.04       # mmol/L per minute
+# A dip starting within this long of a flagged one is the same pressure episode.
+_COMPRESSION_REDIP_MIN = 30
 _COMPRESSION_MAX_MIN = 120
 _COMPRESSION_RECOVER_MMOL = 0.6
 
@@ -615,11 +617,22 @@ def _compression_lows(df: pd.DataFrame) -> pd.Series:
                        | ((mmol <= baseline - _COMPRESSION_DROP_LOW_MMOL) & (mmol < TIGHT_LOW_MMOL)))
 
     i, n = 0, len(df)
+    # A pressure low often lifts for a minute and sinks again. By then the
+    # hour-median baseline has sunk with it, so the second dip no longer
+    # looked like a drop and its readings (2.3 on one night) were counted as
+    # real. For a while after a flagged dip, judge against ITS baseline.
+    carry_base: float | None = None
+    carry_until = None
     while i < n:
-        if not low[i]:
+        carried = False
+        if not low[i] and carry_base is not None and overnight[i] and times[i] <= carry_until:
+            carried = bool((mmol[i] <= carry_base - _COMPRESSION_DROP_MMOL)
+                           or (mmol[i] <= carry_base - _COMPRESSION_DROP_LOW_MMOL
+                               and mmol[i] < TIGHT_LOW_MMOL))
+        if not low[i] and not carried:
             i += 1
             continue
-        base = baseline[i]
+        base = carry_base if carried else baseline[i]
         j = i
         while j + 1 < n and mmol[j + 1] < base - _COMPRESSION_RECOVER_MMOL:
             j += 1
@@ -634,8 +647,15 @@ def _compression_lows(df: pd.DataFrame) -> pd.Series:
         rate = (entry_ref - dip_min) / fall_min
         duration = (times[j] - times[i]).total_seconds() / 60
         recovered = j + 1 < n and mmol[j + 1] >= base - _COMPRESSION_RECOVER_MMOL
-        if rate >= _COMPRESSION_MIN_RATE and duration <= _COMPRESSION_MAX_MIN and recovered:
+        if (carried or rate >= _COMPRESSION_MIN_RATE) and duration <= _COMPRESSION_MAX_MIN and recovered:
             flags.iloc[i:j + 1] = True
+            carry_base = float(base)
+            carry_until = times[j] + pd.Timedelta(minutes=_COMPRESSION_REDIP_MIN)
+        elif carried:
+            # Not a second dip after all: step on, so a real one starting
+            # inside this stretch is still judged on its own.
+            i += 1
+            continue
         i = j + 1
     return flags
 

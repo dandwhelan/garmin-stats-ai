@@ -466,3 +466,29 @@ def test_clean_mask_is_the_one_definition():
     mask = glucose.clean_mask(df)
     assert not mask[df["user_artefact"]].any() and not mask[df["early_sensor"]].any()
     assert mask.sum() == len(df) - int((df["user_artefact"] | df["early_sensor"] | df["compression_low"]).sum())
+
+
+def test_second_dip_straight_after_a_pressure_low_is_the_same_episode(tmp_path):
+    db = str(tmp_path / "g.db")
+    start = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
+    vals = [4.8] * (12 * 48)                       # 5-min readings, two days
+    i = 12 * 24 + 12 * 1                           # 01:00 on day 2
+    vals[i:i + 14] = [3.0] * 14                    # 70 min under pressure: the hour median sinks to 3.0
+    vals[i + 14] = 4.6                             # lifts for one reading...
+    vals[i + 15:i + 22] = [2.6, 2.4, 2.3, 2.3, 2.4, 2.5, 2.6]   # ...and sinks again
+    df = _flagged(db, start, vals, step=5)
+    flagged = df[df["compression_low"]]
+    assert len(flagged) == 21                      # both dips, not the reading between
+    assert df[~df["compression_low"]]["mmol"].min() > 4.0
+
+
+def test_real_low_long_after_a_pressure_low_is_kept(tmp_path):
+    db = str(tmp_path / "g.db")
+    start = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
+    vals = [4.8] * (12 * 48)
+    i = 12 * 24 + 12
+    vals[i:i + 6] = [3.0] * 6                      # pressure low 01:00-01:30
+    j = i + 6 + 18                                 # 90 min later: a slow slide, not a drop
+    vals[j:j + 12] = [4.6, 4.4, 4.2, 4.0, 3.8, 3.7, 3.7, 3.8, 4.0, 4.2, 4.4, 4.6]
+    df = _flagged(db, start, vals, step=5)
+    assert len(df[df["compression_low"]]) == 6
