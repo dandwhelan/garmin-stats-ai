@@ -28,6 +28,7 @@ pip install -e "garmin-insights[dev]"   # adds pytest for the test suite
 ```bash
 cd garmin-insights && python -m pytest   # stats_utils, DB maintenance, query-tool helpers, fitness markers
 ```
+The suite pins itself to UTC (`tests/conftest.py`), so it passes on a machine in any zone. A test that needs another zone takes the `set_tz` fixture (`set_tz("Europe/London")`) — never set `TZ` by hand: without `time.tzset()` the code's two zone paths (`overnight._system_zone()` and `datetime.astimezone()`) disagree.
 
 ### Fetch Garmin data
 ```bash

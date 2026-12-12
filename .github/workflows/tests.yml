@@ -16,8 +16,10 @@ jobs:
           # What the Pi runs today: pandas 2.
           - python-version: "3.11"
             pandas: "pandas>=2.2,<3"
-          # Newest pandas (3.x) with both packages.
+          # Newest pandas (3.x) with both packages, on a runner set to the
+          # Pi's zone: the suite pins itself to UTC and must pass anywhere.
           - python-version: "3.12"
+            tz: Europe/London
           # garmin-insights on its own with the newest of everything:
           # catches a dependency it imports but does not declare.
           - python-version: "3.13"
@@ -50,4 +52,6 @@ jobs:
 
       - name: Run tests
         working-directory: garmin-insights
+        env:
+          TZ: ${{ matrix.tz || 'UTC' }}
         run: python -m pytest --cov=garmin_insights --cov-report=term-missing

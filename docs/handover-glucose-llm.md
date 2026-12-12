@@ -186,9 +186,12 @@ cd garmin-insights && python -m pytest -q   # all should pass
 
 ### 5.2 Test conventions
 
-- Pin the timezone in glucose and meal tests: `monkeypatch.setenv("TZ","UTC")`
-  plus `overnight._system_zone.cache_clear()`. The zone lookup is
-  `lru_cache`d. Both new test files have an autouse fixture for this.
+- The whole suite runs in UTC whatever the machine's zone: `conftest.py`
+  pins it in `pytest_configure` and an autouse `_utc_zone` fixture resets it
+  around every test. To test another zone, take the `set_tz` fixture and call
+  `set_tz("Europe/London")`: it sets `$TZ`, calls `time.tzset()` (without it
+  `datetime.astimezone()` keeps the old zone) and clears the `lru_cache`d
+  `overnight._system_zone()`. Don't set `TZ` by hand.
 - Use `api_client` / `sample_settings` from `tests/conftest.py` for API and
   cache tests. The stub agent has no `_client`, so inject a fake with
   `.messages.create()` for estimate tests (see `test_meals.py::_FakeClient`).

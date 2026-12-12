@@ -14,18 +14,8 @@ try:  # the fetcher package is optional in CI (its tests skip without it)
 except ImportError:
     glucose_fetch = None
 from garmin_insights.insights import glucose
-from garmin_insights.insights import overnight
 
 needs_fetcher = pytest.mark.skipif(glucose_fetch is None, reason="garmin-grafana not installed")
-
-
-@pytest.fixture(autouse=True)
-def _utc_zone(monkeypatch):
-    """Pin local time to UTC so local-day keys equal UTC dates."""
-    monkeypatch.setenv("TZ", "UTC")
-    overnight._system_zone.cache_clear()
-    yield
-    overnight._system_zone.cache_clear()
 
 
 def _rows(start: datetime, values_mmol, step_min: int = 15, source="libreview_csv", sensor="S1"):

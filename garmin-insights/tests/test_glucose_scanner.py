@@ -7,23 +7,12 @@ import json
 import types
 from datetime import datetime, timedelta, timezone
 
-import pytest
-
 from garmin_insights.agent import HealthAgent
 from garmin_insights.config import Settings
 from garmin_insights.db.memory import MemoryStore
-from garmin_insights.insights import glucose, meals, overnight
+from garmin_insights.insights import glucose, meals
 from garmin_insights.insights.proactive import InsightScanner
 from garmin_insights.tools.analysis_tools import AnalysisEngine, AnomalyResult
-
-
-@pytest.fixture(autouse=True)
-def _utc_zone(monkeypatch):
-    """Pin local time to UTC so local-day keys match UTC timestamps."""
-    monkeypatch.setenv("TZ", "UTC")
-    overnight._system_zone.cache_clear()
-    yield
-    overnight._system_zone.cache_clear()
 
 
 def _cgm_rows(start: datetime, values_mmol: list[float], step_min: int = 15, sensor: str = "S1"):

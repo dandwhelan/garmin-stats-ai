@@ -9,18 +9,9 @@ import sqlite3
 import types
 from datetime import datetime, timedelta, timezone
 
-import pandas as pd
 import pytest
 
-from garmin_insights.insights import checkins, glucose, meals, overnight
-
-
-@pytest.fixture(autouse=True)
-def _utc_zone(monkeypatch):
-    monkeypatch.setenv("TZ", "UTC")
-    overnight._system_zone.cache_clear()
-    yield
-    overnight._system_zone.cache_clear()
+from garmin_insights.insights import checkins, glucose, meals
 
 
 def _seed_curve(db: str, start: datetime, days: int, meal_hours=(), amp=3.0, dip=0.0, step=5):

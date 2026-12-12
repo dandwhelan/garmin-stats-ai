@@ -6,15 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from garmin_insights.insights import checkins, meals, overnight
-
-
-@pytest.fixture(autouse=True)
-def _utc_zone(monkeypatch):
-    monkeypatch.setenv("TZ", "UTC")
-    overnight._system_zone.cache_clear()
-    yield
-    overnight._system_zone.cache_clear()
+from garmin_insights.insights import checkins, meals
 
 
 # ---------------------------------------------------------------------------
