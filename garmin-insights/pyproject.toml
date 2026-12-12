@@ -9,6 +9,8 @@ dependencies = [
     # Used directly (not only through pandas / anthropic), so declared.
     "numpy>=1.26",
     "requests>=2.31",
+    # Weigh-in upload and the Garmin calorie goal. Same floor as garmin-grafana.
+    "garminconnect>=0.2.35",
     "scipy>=1.14.0",
     "rich>=13.9.0",
     "python-dotenv>=1.0.0",

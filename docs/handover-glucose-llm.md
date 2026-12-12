@@ -180,7 +180,7 @@ Two quirks:
 ```bash
 pip install -e "garmin-insights[dev]"
 pip install --no-deps -e garmin-grafana     # full install fails building fitparse in some sandboxes
-pip install requests python-dotenv pytz garminconnect
+pip install python-dotenv pytz              # garmin-grafana deps skipped by --no-deps
 cd garmin-insights && python -m pytest -q   # all should pass
 ```
 
@@ -206,14 +206,14 @@ In this cloud sandbox the CDNs (`cdn.jsdelivr.net`, `unpkg.com`) are
 libraries from npm and route the requests in Playwright:
 
 ```bash
-mkdir cdn && cd cdn && npm pack chart.js@4.4.1 marked@9.1.6 dompurify@3.1.6 leaflet@1.9.4
+mkdir cdn && cd cdn && npm pack chart.js@4.4.0 marked@9.1.6 dompurify@3.1.6 leaflet@1.9.4
 for f in *.tgz; do mkdir -p "${f%.tgz}" && tar -xzf "$f" -C "${f%.tgz}"; done
 ```
 
 ```js
 await page.route(/(jsdelivr|unpkg)/, r => {
   const u = r.request().url();
-  const map = { 'chart.umd': 'chart.js-4.4.1/package/dist/chart.umd.js',
+  const map = { 'chart.umd': 'chart.js-4.4.0/package/dist/chart.umd.js',
                 'marked.min': 'marked-9.1.6/package/marked.min.js',
                 'purify.min': 'dompurify-3.1.6/package/dist/purify.min.js',
                 'leaflet.js': 'leaflet-1.9.4/package/dist/leaflet.js' };
@@ -225,8 +225,10 @@ await page.route(/(jsdelivr|unpkg)/, r => {
 // screenshot #glucose-section, #meal-response-section and (Journal tab) #meal-form.
 ```
 
-The leaflet CSS integrity error that appears in the console is a by-product
-of this workaround and harmless.
+The scripts are pinned by SRI `integrity` hashes, so the stubbed files must be
+exactly the versions `index.html` names (a different version is blocked and the
+page loads without it). The leaflet CSS integrity error that appears in the
+console comes from the empty CSS body above and is harmless.
 
 ### 5.4 Repo conventions you must keep
 

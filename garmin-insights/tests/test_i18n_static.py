@@ -15,7 +15,7 @@ def test_i18n_loads_before_app_js():
     i18n = html.index('src="/static/i18n.js')
     app = html.index('src="/static/app.js')
     assert i18n < app
-    assert html.index("chart.umd.min.js") < i18n
+    assert html.index("npm/chart.js@") < i18n
 
 
 def test_language_chosen_in_head_and_toggle_present():
