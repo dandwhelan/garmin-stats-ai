@@ -270,7 +270,7 @@ def _sample_rows(days: int = SAMPLE_DAYS):
       * a summer heat + pollen ramp -> environment/recovery correlations
     """
     rng = random.Random(20260731)
-    today = datetime.utcnow().date()
+    today = datetime.now(timezone.utc).date()
     rows = []
 
     for offset in range(days - 1, -1, -1):
@@ -864,7 +864,7 @@ def api_client(sample_settings, monkeypatch):
     )
     # Skip the throttled cache rebuild the dashboard would otherwise trigger.
     monkeypatch.setattr(
-        app_module, "_last_cache_refresh", {"default": datetime.utcnow()}, raising=False,
+        app_module, "_last_cache_refresh", {"default": datetime.now()}, raising=False,
     )
 
     # The lifespan builds a real UserContext from the environment; the stub
@@ -961,7 +961,7 @@ def two_user_client(sample_db, tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         app_module, "_last_cache_refresh",
-        {u: datetime.utcnow() for u in bundles}, raising=False,
+        {u: datetime.now() for u in bundles}, raising=False,  # app's clock: local naive
     )
     monkeypatch.setattr(app_module.app.router, "lifespan_context", _noop_lifespan)
     with TestClient(app_module.app) as client:

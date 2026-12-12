@@ -1,8 +1,6 @@
 # %%
-import traceback
-import base64, requests, time, pytz, logging, os, sys, dotenv, io, zipfile, json
+import base64, requests, time, pytz, logging, os, sys, dotenv, io, zipfile
 from fitparse import FitFile, FitParseError
-from datetime import datetime, timedelta
 from datetime import datetime, timedelta
 try:
     from garmin_grafana.sqlite_manager import GarminDB
@@ -116,7 +114,6 @@ iter_days = transforms.iter_days
 # module globals; behaviour is unchanged.
 try:
     from garmin_grafana.token_owner import (
-        TOKEN_OWNER_FILE as _TOKEN_OWNER_FILE,
         read_token_owner,
         token_owner_path,
         verify_token_owner,
@@ -124,7 +121,6 @@ try:
     )
 except ImportError:
     from token_owner import (
-        TOKEN_OWNER_FILE as _TOKEN_OWNER_FILE,
         read_token_owner,
         token_owner_path,
         verify_token_owner,
@@ -242,7 +238,7 @@ def get_last_sync():
         }
     })
     if points_list:
-        logging.info(f"Success : Updated device last sync time")
+        logging.info("Success : Updated device last sync time")
     else:
         logging.warning("No associated/synced Garmin device found with your account")
     return points_list
@@ -529,7 +525,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
             except requests.exceptions.Timeout as err:
                 logging.warning(f"Request timeout for fetching large activity record {activityID} - skipping record")
                 continue  # a return here also threw away points already parsed for earlier activities
-            except Exception as err:
+            except Exception:
                 logging.exception(f"Unable to fetch TCX for activity record {activityID} : skipping record")
                 continue
 
@@ -709,7 +705,7 @@ def daily_fetch_write(date_str):
         data_refresh_response = garmin_obj.connectapi(f"wellness-service/wellness/epoch/request/{date_str}", method="POST").get("status", "Unknown")
         logging.info(f"Intraday data refresh request status: {data_refresh_response}")
         if data_refresh_response == "SUBMITTED":
-            logging.info(f"Waiting 10 seconds for refresh request to process...")
+            logging.info("Waiting 10 seconds for refresh request to process...")
             time.sleep(10)
         elif data_refresh_response == "COMPLETE":
             logging.info(f"Data for date {date_str} is already available")
@@ -723,7 +719,7 @@ def daily_fetch_write(date_str):
             # intraday data still comes through.
             logging.warning(f"Intraday refresh request DENIED for {date_str} (daily refresh limit reached) - skipping refresh and continuing with normal fetching. Disable REQUEST_INTRADAY_DATA_REFRESH to avoid this!")
         else:
-            logging.info(f"Refresh response is unknown!")
+            logging.info("Refresh response is unknown!")
             time.sleep(5)
     if 'daily_avg' in FETCH_SELECTION:
         write_points_to_db(get_daily_stats(date_str))
@@ -834,7 +830,7 @@ def fetch_write_bulk(start_date_str, end_date_str):
                 repeat_loop = False
             except GarminConnectAuthenticationError as err:
                 logging.error(err)
-                logging.info(f"Authentication Failed : Retrying login with given credentials (won't work automatically for MFA/2FA enabled accounts)")
+                logging.info("Authentication Failed : Retrying login with given credentials (won't work automatically for MFA/2FA enabled accounts)")
                 garmin_obj = garmin_login()
                 time.sleep(5)
                 repeat_loop = True
@@ -906,8 +902,8 @@ if __name__ == "__main__":
                 logging.info("Using user's local timezone as UTC+" + str(local_timediff))
             else:
                 logging.info("Using user's local timezone as UTC-" + str(-local_timediff))
-        except (KeyError, TypeError) as err:
-            logging.warning(f"Unable to determine user's timezone - Defaulting to UTC. Consider providing TZ identifier with USER_TIMEZONE environment variable")
+        except (KeyError, TypeError):
+            logging.warning("Unable to determine user's timezone - Defaulting to UTC. Consider providing TZ identifier with USER_TIMEZONE environment variable")
             local_timediff = timedelta(hours=0)
         
         last_trailing_resync_day = ""  # forces a trailing-window pass on first iteration

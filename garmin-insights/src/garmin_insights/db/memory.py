@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from garmin_insights.config import Settings
@@ -525,7 +525,7 @@ class MemoryStore:
         # is_insight_suppressed. Python's default isoformat() uses a 'T'
         # separator, which sorts AFTER a space — an expires_at written that way
         # kept insights suppressed until the calendar day rolled over.
-        expires = datetime.utcnow() + timedelta(hours=suppress_hours)
+        expires = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=suppress_hours)
         try:
             cursor = conn.cursor()
             cursor.execute(
@@ -543,7 +543,7 @@ class MemoryStore:
 
     def get_recent_insights(self, hours: int = 168) -> list[dict[str, Any]]:
         conn = self._get_conn()
-        since = datetime.utcnow() - timedelta(hours=hours)
+        since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)
         try:
             cursor = conn.cursor()
             # Space-separated to match discovered_at's datetime('now') format —
