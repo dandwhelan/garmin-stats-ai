@@ -180,15 +180,18 @@ Two quirks:
 ```bash
 pip install -e "garmin-insights[dev]"
 pip install --no-deps -e garmin-grafana     # full install fails building fitparse in some sandboxes
-pip install requests python-dotenv pytz garminconnect
+pip install python-dotenv pytz              # garmin-grafana deps skipped by --no-deps
 cd garmin-insights && python -m pytest -q   # all should pass
 ```
 
 ### 5.2 Test conventions
 
-- Pin the timezone in glucose and meal tests: `monkeypatch.setenv("TZ","UTC")`
-  plus `overnight._system_zone.cache_clear()`. The zone lookup is
-  `lru_cache`d. Both new test files have an autouse fixture for this.
+- The whole suite runs in UTC whatever the machine's zone: `conftest.py`
+  pins it in `pytest_configure` and an autouse `_utc_zone` fixture resets it
+  around every test. To test another zone, take the `set_tz` fixture and call
+  `set_tz("Europe/London")`: it sets `$TZ`, calls `time.tzset()` (without it
+  `datetime.astimezone()` keeps the old zone) and clears the `lru_cache`d
+  `overnight._system_zone()`. Don't set `TZ` by hand.
 - Use `api_client` / `sample_settings` from `tests/conftest.py` for API and
   cache tests. The stub agent has no `_client`, so inject a fake with
   `.messages.create()` for estimate tests (see `test_meals.py::_FakeClient`).
@@ -206,14 +209,14 @@ In this cloud sandbox the CDNs (`cdn.jsdelivr.net`, `unpkg.com`) are
 libraries from npm and route the requests in Playwright:
 
 ```bash
-mkdir cdn && cd cdn && npm pack chart.js@4.4.1 marked@9.1.6 dompurify@3.1.6 leaflet@1.9.4
+mkdir cdn && cd cdn && npm pack chart.js@4.4.0 marked@9.1.6 dompurify@3.1.6 leaflet@1.9.4
 for f in *.tgz; do mkdir -p "${f%.tgz}" && tar -xzf "$f" -C "${f%.tgz}"; done
 ```
 
 ```js
 await page.route(/(jsdelivr|unpkg)/, r => {
   const u = r.request().url();
-  const map = { 'chart.umd': 'chart.js-4.4.1/package/dist/chart.umd.js',
+  const map = { 'chart.umd': 'chart.js-4.4.0/package/dist/chart.umd.js',
                 'marked.min': 'marked-9.1.6/package/marked.min.js',
                 'purify.min': 'dompurify-3.1.6/package/dist/purify.min.js',
                 'leaflet.js': 'leaflet-1.9.4/package/dist/leaflet.js' };
@@ -225,8 +228,10 @@ await page.route(/(jsdelivr|unpkg)/, r => {
 // screenshot #glucose-section, #meal-response-section and (Journal tab) #meal-form.
 ```
 
-The leaflet CSS integrity error that appears in the console is a by-product
-of this workaround and harmless.
+The scripts are pinned by SRI `integrity` hashes, so the stubbed files must be
+exactly the versions `index.html` names (a different version is blocked and the
+page loads without it). The leaflet CSS integrity error that appears in the
+console comes from the empty CSS body above and is harmless.
 
 ### 5.4 Repo conventions you must keep
 

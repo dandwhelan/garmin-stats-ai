@@ -539,13 +539,20 @@ def lookup_barcode(code: str, timeout: float = 10) -> dict[str, Any] | None:
     def g(key: str) -> float | None:
         return _clean_macro(n.get(f"{key}_100g"))
 
-    name = " ".join(x for x in (p.get("brands", "").split(",")[0].strip(), p.get("product_name", "")) if x)
+    # Many EU entries carry energy only in kJ (``energy_100g`` is always kJ).
+    kcal = g("energy-kcal")
+    if kcal is None:
+        kj = next((v for v in (g("energy-kj"), g("energy")) if v is not None), None)
+        kcal = round(kj / 4.184, 1) if kj is not None else None
+    # Either field can come back as null for sparse products.
+    brand = str(p.get("brands") or "").split(",")[0].strip()
+    name = " ".join(x for x in (brand, str(p.get("product_name") or "").strip()) if x)
     return {
         "barcode": code,
         "name": name or code,
         "per_100g": {
             "carbs_g": g("carbohydrates"), "sugar_g": g("sugars"), "protein_g": g("proteins"),
-            "fat_g": g("fat"), "fibre_g": g("fiber"), "kcal": g("energy-kcal"),
+            "fat_g": g("fat"), "fibre_g": g("fiber"), "kcal": kcal,
         },
         "serving_g": _clean_macro(p.get("serving_quantity")),
         "serving_size": p.get("serving_size"),
@@ -1075,7 +1082,7 @@ def meal_response(curve: pd.Series, t0: pd.Timestamp, interval_min: float,
     # 15-min LibreView-only stretch for "too few points".
     around = _window(curve, t0, -_BASELINE_MIN, _DIP_WINDOW[1])
     if len(around) >= 3:
-        diffs = np.diff(around.index.asi8) / 6e10
+        diffs = np.diff(around.index.as_unit("ns").asi8) / 6e10  # ns → minutes
         diffs = diffs[diffs > 0]
         if diffs.size:
             interval_min = float(np.clip(np.median(diffs), 1.0, 15.0))

@@ -309,7 +309,6 @@ class SqliteRepo:
           gps      — GPS-derived aggregates (elevation, cadence, power, temp)
                      only populated for fields that have non-null values
         """
-        import numpy as np
 
         # Full summary row
         sq = "SELECT * FROM activity_summary WHERE activity_id = :aid LIMIT 1"
@@ -378,7 +377,7 @@ class SqliteRepo:
             "SELECT date, cycle_start_date, current_day_of_cycle, current_cycle_phase, "
             "cycle_length, predicted_cycle_length, period_length, menstrual_flow, "
             "pregnancy_status, symptoms, mood, notes "
-            f"FROM menstrual_cycle WHERE date BETWEEN :start AND :end ORDER BY date"
+            "FROM menstrual_cycle WHERE date BETWEEN :start AND :end ORDER BY date"
         )
         try:
             return self._query(q, {"start": start, "end": end})

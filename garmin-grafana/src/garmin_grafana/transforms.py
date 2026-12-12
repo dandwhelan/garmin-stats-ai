@@ -644,7 +644,7 @@ def vo2_max_points(max_metrics, date_str, device_name):
                 })
                 logging.info(f"Success : Fetching VO2-max for date {date_str}")
         return points_list
-    except AttributeError as err:
+    except AttributeError:
         return []
 
 def endurance_score_points(endurance_dict, date_str, device_name):

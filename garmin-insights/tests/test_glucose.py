@@ -9,18 +9,13 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
-from garmin_grafana import glucose_fetch
+try:  # the fetcher package is optional in CI (its tests skip without it)
+    from garmin_grafana import glucose_fetch
+except ImportError:
+    glucose_fetch = None
 from garmin_insights.insights import glucose
-from garmin_insights.insights import overnight
 
-
-@pytest.fixture(autouse=True)
-def _utc_zone(monkeypatch):
-    """Pin local time to UTC so local-day keys equal UTC dates."""
-    monkeypatch.setenv("TZ", "UTC")
-    overnight._system_zone.cache_clear()
-    yield
-    overnight._system_zone.cache_clear()
+needs_fetcher = pytest.mark.skipif(glucose_fetch is None, reason="garmin-grafana not installed")
 
 
 def _rows(start: datetime, values_mmol, step_min: int = 15, source="libreview_csv", sensor="S1"):
@@ -77,6 +72,7 @@ def test_parse_rejects_non_libreview():
 # ---------------------------------------------------------------------------
 # Nightscout (fetcher)
 # ---------------------------------------------------------------------------
+@needs_fetcher
 def test_parse_nightscout_entries_skips_non_sgv_and_sentinels():
     ms = int(datetime(2026, 11, 20, 7, 0, tzinfo=timezone.utc).timestamp() * 1000)
     rows = glucose_fetch.parse_entries([
@@ -91,17 +87,20 @@ def test_parse_nightscout_entries_skips_non_sgv_and_sentinels():
     assert rows[1]["time"] == "2026-11-20T07:02:00Z"
 
 
+@needs_fetcher
 def test_entries_url_variants():
     assert glucose_fetch.entries_url("http://phone:17580") == "http://phone:17580/api/v1/entries.json"
     assert glucose_fetch.entries_url("https://ns.x/api/v1/") == "https://ns.x/api/v1/entries.json"
     assert glucose_fetch.entries_url("http://phone:17580/sgv.json") == "http://phone:17580/sgv.json"
 
 
+@needs_fetcher
 def test_fetch_from_env_noop_without_url(monkeypatch, tmp_path):
     monkeypatch.delenv("NIGHTSCOUT_URL", raising=False)
     assert glucose_fetch.fetch_from_env() == 0
 
 
+@needs_fetcher
 def test_fetcher_upsert_then_backfill_window(monkeypatch, tmp_path):
     db = str(tmp_path / "g.db")
     glucose_fetch.upsert(db, [{"time": "2026-11-20T07:00:00Z", "mg_dl": 100.0}])
@@ -344,6 +343,7 @@ def test_api_glucose_unavailable(api_client):
     assert api_client.get("/api/glucose?user=default").json()["available"] is False
 
 
+@needs_fetcher
 def test_juggluco_ng_real_payload_extracts_sensor_id_and_handles_empty():
     from garmin_grafana.glucose_fetch import parse_entries
 
@@ -492,3 +492,13 @@ def test_real_low_long_after_a_pressure_low_is_kept(tmp_path):
     vals[j:j + 12] = [4.6, 4.4, 4.2, 4.0, 3.8, 3.7, 3.7, 3.8, 4.0, 4.2, 4.4, 4.6]
     df = _flagged(db, start, vals, step=5)
     assert len(df[df["compression_low"]]) == 6
+
+
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+def test_reading_minutes_is_independent_of_timestamp_resolution(unit):
+    # pandas 3 parses timestamps to microseconds; reading spacing must not
+    # assume nanoseconds or every 15-min reading counts as a fraction of a minute.
+    import pandas as pd
+    times = pd.date_range("2026-11-01 08:00", periods=4, freq="15min", tz="UTC").as_unit(unit)
+    minutes = glucose._reading_minutes(pd.DataFrame({"time": times}))
+    assert list(minutes) == [15.0, 15.0, 15.0, 15.0]

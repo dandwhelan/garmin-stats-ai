@@ -94,10 +94,10 @@ def upload_body_composition(
     """
     try:
         from garminconnect import Garmin
-    except ImportError as err:  # insights installed without garmin-grafana's deps
+    except ImportError as err:  # a declared dependency, but the env may predate that
         raise GarminUploadError(
             "The 'garminconnect' package is not installed in this environment — "
-            "install garmin-grafana alongside garmin-insights to enable uploads."
+            "reinstall garmin-insights (pip install -e garmin-insights) to enable uploads."
         ) from err
 
     if not token_dir:

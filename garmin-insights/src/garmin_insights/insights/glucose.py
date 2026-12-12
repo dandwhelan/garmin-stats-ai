@@ -687,7 +687,8 @@ def _reading_minutes(day_df: pd.DataFrame) -> np.ndarray:
     if n == 1:
         return np.array([15.0])
     t = pd.DatetimeIndex(day_df["time"])
-    gaps = np.diff(t.asi8) / 6e10  # ns → minutes
+    # as_unit: pandas 3 parses to µs, so raw asi8 is not always nanoseconds.
+    gaps = np.diff(t.as_unit("ns").asi8) / 6e10  # ns → minutes
     gaps = np.clip(gaps, 0.0, 15.0)
     positive = gaps[gaps > 0]
     last = float(np.median(positive)) if positive.size else 15.0
