@@ -204,6 +204,17 @@ def test_lookup_barcode_parses_off(monkeypatch):
     assert p["per_100g"]["carbs_g"] == 60 and p["per_100g"]["kcal"] == 420
 
 
+def test_lookup_barcode_null_brand_and_kj_only_energy(monkeypatch):
+    # Sparse OFF entries send null fields, and many EU ones give energy in kJ only.
+    body = {"status": 1, "product": {
+        "product_name": "Oat Bar", "brands": None,
+        "nutriments": {"carbohydrates_100g": 60, "energy_100g": 1757}}}
+    monkeypatch.setattr(meals.requests, "get", lambda *a, **k: _Resp(200, body))
+    p = meals.lookup_barcode("50001234")
+    assert p["name"] == "Oat Bar"
+    assert p["per_100g"]["kcal"] == 419.9
+
+
 def test_lookup_barcode_not_found_and_invalid(monkeypatch):
     monkeypatch.setattr(meals.requests, "get", lambda *a, **k: _Resp(200, {"status": 0}))
     assert meals.lookup_barcode("12345678") is None

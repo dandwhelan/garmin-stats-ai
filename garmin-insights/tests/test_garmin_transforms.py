@@ -13,9 +13,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-import pytz
 
 pytest.importorskip("garmin_grafana", reason="garmin-grafana not installed")
+
+import pytz  # noqa: E402 — a garmin-grafana dependency, so only after the skip
 
 from garmin_grafana import transforms as T  # noqa: E402
 
