@@ -4,11 +4,16 @@ version = "0.3.0"
 description = "A Python application to fetch Garmin health data and populate it in an InfluxDB Database, for visualizing long term health trends with Grafana"
 readme = "README.md"
 requires-python = ">=3.11"
+# Floors, not pins: this installs into the same venv as garmin-insights, so an
+# exact pin here forces that version on the dashboard too. (pandas was pinned
+# here although nothing in this package imports it.)
 dependencies = [
-    "dotenv==0.9.9",
-    "fitparse==1.2.0",
+    "python-dotenv>=1.0",
+    "fitparse>=1.2.0",
     "garminconnect>=0.2.35",
-    "pandas==2.2.3",
+    # Imported directly. pytz used to arrive with pandas 2; pandas 3 dropped it.
+    "pytz>=2024.1",
+    "requests>=2.31",
 ]
 
 [project.scripts]
