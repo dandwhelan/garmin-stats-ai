@@ -867,7 +867,9 @@ def fetch_write_bulk(start_date_str, end_date_str):
         logging.warning(f"ha_sensor fetch failed (non-fatal): {ha_err}")
 
 
-if __name__ == "__main__":
+def main():
+    """Console-script entry point (`garmin-fetch`); same as `python -m garmin_grafana.garmin_fetch`."""
+    global garmin_obj
     garmin_obj = garmin_login()
 
     # %%
@@ -876,7 +878,7 @@ if __name__ == "__main__":
         logging.warning(f"MANUAL_END_DATE is '{MANUAL_END_DATE}' (defaults to today if not explicitly set).")
         fetch_write_bulk(MANUAL_START_DATE, MANUAL_END_DATE)
         logging.info(f"Bulk update success : Fetched all available health metrics for date range {MANUAL_START_DATE} to {MANUAL_END_DATE}")
-        exit(0)
+        return 0
     else:
         try:
             latest_hr_time_str = garmin_db.get_latest_heart_rate_time()
@@ -954,3 +956,7 @@ if __name__ == "__main__":
                 logging.exception(f"Main loop iteration failed (will retry next cycle): {err}")
             logging.info(f"waiting for {UPDATE_INTERVAL_SECONDS} seconds before next automatic update calls")
             time.sleep(UPDATE_INTERVAL_SECONDS)
+
+
+if __name__ == "__main__":
+    main()
