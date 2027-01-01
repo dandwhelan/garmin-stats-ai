@@ -445,7 +445,7 @@ class OvernightService:
         """
         sql = (
             "SELECT substr(time, 1, 13) AS hour_bucket, COUNT(*) "
-            f"FROM sleep_intraday WHERE time >= ? AND time <= ? GROUP BY hour_bucket"
+            "FROM sleep_intraday WHERE time >= ? AND time <= ? GROUP BY hour_bucket"
         )
         try:
             conn = self._conn()

@@ -18,7 +18,7 @@ from typing import Any
 from garmin_insights.db.memory import MemoryStore
 from garmin_insights.knowledge.medical import INSIGHT_RULES, get_behavior_rules
 from garmin_insights.stats_utils import benjamini_hochberg
-from garmin_insights.tools.analysis_tools import AnalysisEngine, AnomalyResult, ComparisonResult
+from garmin_insights.tools.analysis_tools import AnalysisEngine, ComparisonResult
 
 # Thresholds above which environmental factors warrant inclusion as ranked
 # confounders. These are deliberately conservative — they err on the side

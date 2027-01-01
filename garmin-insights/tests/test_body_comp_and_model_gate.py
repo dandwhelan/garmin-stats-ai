@@ -132,10 +132,7 @@ def test_body_comp_metrics_are_baselined():
 # Local-day keying — a post-midnight BST weigh-in belongs to the NEXT local day
 # ---------------------------------------------------------------------------
 
-def test_body_comp_local_day_keying(tmp_path):
-    import os
-    import time as _time
-
+def test_body_comp_local_day_keying(tmp_path, set_tz):
     db = str(tmp_path / "garmin.db")
     conn = sqlite3.connect(db)
     conn.execute(
@@ -153,22 +150,13 @@ def test_body_comp_local_day_keying(tmp_path):
     conn.commit()
     conn.close()
 
-    old_tz = os.environ.get("TZ")
-    os.environ["TZ"] = "Europe/London"
-    _time.tzset()
-    try:
-        repo = SqliteRepo(Settings(sqlite_db_path=db, anthropic_api_key="test"))
-        df_jul10 = repo.query_body_composition("2026-07-10", "2026-07-10")
-        df_jul11 = repo.query_body_composition("2026-07-11", "2026-07-11")
-        assert df_jul10.empty, "23:30 UTC reading must NOT key to its UTC date"
-        assert not df_jul11.empty
-        assert df_jul11.iloc[0]["date"] == "2026-07-11"
-    finally:
-        if old_tz is None:
-            os.environ.pop("TZ", None)
-        else:
-            os.environ["TZ"] = old_tz
-        _time.tzset()
+    set_tz("Europe/London")
+    repo = SqliteRepo(Settings(sqlite_db_path=db, anthropic_api_key="test"))
+    df_jul10 = repo.query_body_composition("2026-07-10", "2026-07-10")
+    df_jul11 = repo.query_body_composition("2026-07-11", "2026-07-11")
+    assert df_jul10.empty, "23:30 UTC reading must NOT key to its UTC date"
+    assert not df_jul11.empty
+    assert df_jul11.iloc[0]["date"] == "2026-07-11"
 
 
 # ---------------------------------------------------------------------------

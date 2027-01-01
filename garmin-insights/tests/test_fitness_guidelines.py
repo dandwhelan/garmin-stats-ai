@@ -155,29 +155,12 @@ def _samples(day: str, bursts: dict[int, int], step_min: int = 15):
             for i in range(24 * 60 // step_min)]
 
 
-@pytest.fixture
-def utc_tz():
-    """Pin the process zone to UTC (local-day keying) and restore it after."""
-    import os
-    import time
-
-    old = os.environ.get("TZ")
-    os.environ["TZ"] = "UTC"
-    time.tzset()
-    yield
-    if old is None:
-        os.environ.pop("TZ", None)
-    else:
-        os.environ["TZ"] = old
-    time.tzset()
-
-
-def test_best_30min_cadence_finds_brisk_bout(utc_tz):
+def test_best_30min_cadence_finds_brisk_bout():
     out = fitness.best_30min_cadence(_samples("2026-11-10", {40: 1650, 41: 1650, 60: 900}))
     assert out["2026-11-10"] == pytest.approx(110.0)
 
 
-def test_cadence_needs_contiguous_buckets(utc_tz):
+def test_cadence_needs_contiguous_buckets():
     samples = [s for s in _samples("2026-11-10", {40: 1650, 42: 1650}) if not s[0].endswith("10:15:00+00:00")]
     out = fitness.best_30min_cadence(samples)
     assert out["2026-11-10"] < 100

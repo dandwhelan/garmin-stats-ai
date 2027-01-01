@@ -1,8 +1,5 @@
 import sqlite3
-import json
 import logging
-import os
-from datetime import datetime
 
 logger = logging.getLogger(__name__)
 

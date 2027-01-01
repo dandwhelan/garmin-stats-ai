@@ -99,9 +99,7 @@ def test_evening_samples_belong_to_the_next_mornings_night(tmp_path):
     assert nights[0]["hr_samples"] == 8 * 60
 
 
-@pytest.mark.skipif(not hasattr(__import__("time"), "tzset"),
-                    reason="TZ switching needs tzset (POSIX only)")
-def test_one_offset_is_not_stamped_across_a_dst_boundary(monkeypatch):
+def test_one_offset_is_not_stamped_across_a_dst_boundary(set_tz):
     """A window spanning a clock change holds two offsets, not one.
 
     `datetime.now().astimezone().tzinfo` looks like the local zone but is a
@@ -109,25 +107,16 @@ def test_one_offset_is_not_stamped_across_a_dst_boundary(monkeypatch):
     summer's offset on winter's nights, shifting the local hour that decides
     which night a sample belongs to.
     """
-    import time as _time
+    from garmin_insights.insights.overnight import _to_local_naive
 
-    from garmin_insights.insights.overnight import _system_zone, _to_local_naive
-
-    monkeypatch.setenv("TZ", "Europe/London")
-    _time.tzset()
-    _system_zone.cache_clear()  # resolved once per process; this test moves it
-    try:
-        local = _to_local_naive(
-            pd.DatetimeIndex(["2026-01-15T23:30:00Z", "2026-07-15T23:30:00Z"])
-        )
-        # GMT in January: same wall-clock hour, same date.
-        assert local[0].hour == 23 and local[0].day == 15
-        # BST in July: the same UTC instant is half past midnight, next day.
-        assert local[1].hour == 0 and local[1].day == 16
-    finally:
-        monkeypatch.undo()
-        _time.tzset()
-        _system_zone.cache_clear()
+    set_tz("Europe/London")
+    local = _to_local_naive(
+        pd.DatetimeIndex(["2026-01-15T23:30:00Z", "2026-07-15T23:30:00Z"])
+    )
+    # GMT in January: same wall-clock hour, same date.
+    assert local[0].hour == 23 and local[0].day == 15
+    # BST in July: the same UTC instant is half past midnight, next day.
+    assert local[1].hour == 0 and local[1].day == 16
 
 
 def test_missing_table_is_reported_not_raised(tmp_path):

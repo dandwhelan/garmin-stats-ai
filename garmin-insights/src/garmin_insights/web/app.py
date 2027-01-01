@@ -430,7 +430,7 @@ def _evict_scale_sessions() -> None:
 
     Called before touching ``_scale_sessions`` so a slow/abandoned browser
     scan (closed tab, dead BLE connection) can never pin memory forever."""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     expired = [k for k, v in _scale_sessions.items() if now - v["updated"] > _SCALE_SESSION_TTL]
     for k in expired:
         _scale_sessions.pop(k, None)
@@ -1436,7 +1436,7 @@ async def meals_usuals(
     Read straight from the meal log — no model call. Backs the meal form's
     usuals grid, which follows the form's **When** box.
     """
-    from garmin_insights.insights import eating_habits, glucose, meals
+    from garmin_insights.insights import eating_habits, meals
 
     bundle = await _require_user(user)
     db = bundle.agent._repo.db_path
@@ -2180,14 +2180,14 @@ async def scale_frames(req: ScaleFramesRequest):
         # evict the least-recently-touched one to make room for this one.
         oldest_key = min(_scale_sessions, key=lambda k: _scale_sessions[k]["updated"])
         _scale_sessions.pop(oldest_key, None)
-    session = _scale_sessions.setdefault(key, {"frames": [], "updated": datetime.utcnow()})
+    session = _scale_sessions.setdefault(key, {"frames": [], "updated": datetime.now(timezone.utc)})
 
     session["frames"].extend(parse_hex_frames(req.frames))
     if len(session["frames"]) > _SCALE_SESSION_MAX_FRAMES:
         # Keep the tail — the most recent frames are the ones that matter for
         # a settled reading; the earliest live fluctuations are disposable.
         session["frames"] = session["frames"][-_SCALE_SESSION_MAX_FRAMES:]
-    session["updated"] = datetime.utcnow()
+    session["updated"] = datetime.now(timezone.utc)
 
     frame_count = len(session["frames"])
     identity = _resolve_user_identity(bundle.agent._settings)
@@ -2619,7 +2619,7 @@ async def scan(body: ScanRequest):
             "user": body.user,
             "focus": body.focus,
             "report": report,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
     except Exception as e:
         logger.error("Scan failed: %s", e)

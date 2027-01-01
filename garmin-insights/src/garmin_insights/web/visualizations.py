@@ -297,10 +297,11 @@ class VisualizationService:
         """
         with self._conn() as conn:
             df = pd.read_sql_query(sql, conn, params=(f"{start}T00:00:00", f"{end}T23:59:59"))
-        # Convert seconds → minutes for display
+        # Convert seconds → minutes for display. An empty result comes back as
+        # object columns, which pandas 2.3 refuses to round.
         for c in ("z1", "z2", "z3", "z4", "z5"):
             if c in df.columns:
-                df[c] = (df[c].fillna(0) / 60.0).round(1)
+                df[c] = (pd.to_numeric(df[c], errors="coerce").fillna(0) / 60.0).round(1)
         return {"by_type": df.to_dict(orient="records")}
 
     # ------------------------------------------------------------------

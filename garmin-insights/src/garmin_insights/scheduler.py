@@ -64,7 +64,7 @@ def start_scheduler(settings: Settings) -> None:
     agent = HealthAgent(settings)
 
     scan_times = settings.scan_time_list
-    console.print(f"[bold green]📅 Scheduler started[/bold green]")
+    console.print("[bold green]📅 Scheduler started[/bold green]")
     console.print(f"[dim]Scan times: {', '.join(scan_times)}[/dim]\n")
 
     for t in scan_times:
@@ -72,7 +72,7 @@ def start_scheduler(settings: Settings) -> None:
         schedule.every().day.at(t).do(_run_scan, agent=agent, focus=focus)
         console.print(f"  ⏰ {t} → {focus.title()} scan")
 
-    console.print(f"\n[dim]Press Ctrl+C to stop.[/dim]\n")
+    console.print("\n[dim]Press Ctrl+C to stop.[/dim]\n")
 
     try:
         while True:

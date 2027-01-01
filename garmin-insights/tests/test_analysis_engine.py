@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 import types
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
@@ -36,7 +36,7 @@ def memory(tmp_path):
 
 
 def _iso(days_ago: int) -> str:
-    return (datetime.utcnow() - timedelta(days=days_ago)).strftime("%Y-%m-%d")
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%d")
 
 
 # --------------------------------------------------------------------------
@@ -91,7 +91,7 @@ def test_detect_trend_uses_calendar_days_with_gaps(memory):
     # Values rise 1 unit per CALENDAR day, but with a gap in the middle. A
     # row-index regression would over-steepen the slope; a date regression
     # recovers the true +1.0/day.
-    base = datetime.utcnow() - timedelta(days=10)
+    base = datetime.now(timezone.utc) - timedelta(days=10)
     points = {0: 50.0, 1: 51.0, 2: 52.0, 5: 55.0, 6: 56.0}  # day 3,4 missing
     for offset, val in points.items():
         d = (base + timedelta(days=offset)).strftime("%Y-%m-%d")
@@ -110,7 +110,7 @@ def test_detect_trend_uses_calendar_days_with_gaps(memory):
 def test_behavior_lag_joins_on_actual_next_date(memory):
     # Alcohol on day D should pair with sleepScore on day D+1. There is a gap
     # (a day with no summary at all), so a positional +1 shift would mis-pair.
-    base = datetime.utcnow() - timedelta(days=20)
+    base = datetime.now(timezone.utc) - timedelta(days=20)
 
     def day(offset):
         return (base + timedelta(days=offset)).strftime("%Y-%m-%d")
@@ -172,7 +172,7 @@ def test_social_jet_lag_detects_shifted_midpoint_with_constant_duration(memory):
     _make_sleep_table(memory)
     conn = sqlite3.connect(memory.db_path)
     eight_h = 8 * 3600
-    base = datetime.utcnow() - timedelta(days=21)
+    base = datetime.now(timezone.utc) - timedelta(days=21)
     for offset in range(21):
         d = base + timedelta(days=offset)
         dow = d.weekday()

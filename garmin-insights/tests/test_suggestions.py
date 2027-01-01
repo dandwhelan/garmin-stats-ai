@@ -13,17 +13,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from garmin_insights.db.memory import MemoryStore
-from garmin_insights.insights import glucose, meals, overnight, suggestions
+from garmin_insights.insights import glucose, meals, suggestions
 from garmin_insights.tools.analysis_tools import AnalysisEngine
-
-
-@pytest.fixture(autouse=True)
-def _utc_zone(monkeypatch):
-    """Pin local time to UTC so local-day keys equal UTC dates."""
-    monkeypatch.setenv("TZ", "UTC")
-    overnight._system_zone.cache_clear()
-    yield
-    overnight._system_zone.cache_clear()
 
 
 def _init_memory(db_path: str) -> MemoryStore:

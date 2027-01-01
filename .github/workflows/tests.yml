@@ -12,7 +12,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        include:
+          # What the Pi runs today: pandas 2.
+          - python-version: "3.11"
+            pandas: "pandas>=2.2,<3"
+          # Newest pandas (3.x) with both packages, on a runner set to the
+          # Pi's zone: the suite pins itself to UTC and must pass anywhere.
+          - python-version: "3.12"
+            tz: Europe/London
+          # garmin-insights on its own with the newest of everything:
+          # catches a dependency it imports but does not declare.
+          - python-version: "3.13"
+            insights_only: true
 
     steps:
       - uses: actions/checkout@v4
@@ -26,14 +37,21 @@ jobs:
       - name: Install garmin-insights (with dev extras)
         run: pip install -e "garmin-insights[dev]"
 
-      # The fetcher package is only needed by the two test modules that
-      # exercise its SQLite writer + HA aggregation. Those modules
-      # importorskip on it, so a failure here degrades to skipped tests
-      # rather than a red build.
-      - name: Install garmin-grafana (optional)
-        continue-on-error: true
+      # Not optional: if this install fails, the fetcher's test modules
+      # importorskip and the build would stay green with them unrun.
+      - name: Install garmin-grafana
+        if: ${{ !matrix.insights_only }}
         run: pip install -e garmin-grafana
+
+      - name: Hold pandas at ${{ matrix.pandas }}
+        if: ${{ matrix.pandas }}
+        run: pip install "${{ matrix.pandas }}"
+
+      - name: Show resolved versions
+        run: pip list 2>/dev/null | grep -iE "^(pandas|numpy|pytz|fitparse|garminconnect) " || true
 
       - name: Run tests
         working-directory: garmin-insights
+        env:
+          TZ: ${{ matrix.tz || 'UTC' }}
         run: python -m pytest --cov=garmin_insights --cov-report=term-missing

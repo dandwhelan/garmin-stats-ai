@@ -1034,11 +1034,12 @@ class LifestyleService:
         lj = self._load_journal(start, end)
         if ds.empty or lj.empty:
             return {"top_quintile_threshold": None, "triggers": []}
-        stress = _numeric(ds, "stressPercentage").dropna()
+        stress_all = _numeric(ds, "stressPercentage")
+        stress = stress_all.dropna()
         if not len(stress):
             return {"top_quintile_threshold": None, "triggers": []}
         threshold = stress.quantile(0.8)
-        high_dates = set(ds.loc[ds["stressPercentage"].astype(float, errors="ignore") >= threshold, "date"])
+        high_dates = set(ds.loc[stress_all >= threshold, "date"])
         lj = lj[lj["status"] == 1]
         on_high = lj[lj["date"].isin(high_dates)]
         on_low = lj[~lj["date"].isin(high_dates)]

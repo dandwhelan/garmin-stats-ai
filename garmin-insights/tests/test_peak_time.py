@@ -7,17 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from garmin_insights.insights import glucose, overnight, peak_time
+from garmin_insights.insights import glucose, peak_time
 from garmin_insights.insights.peak_time import compute_peak_time_profile
-
-
-@pytest.fixture(autouse=True)
-def _utc_zone(monkeypatch):
-    """Pin local time to UTC so local-day/hour buckets equal UTC."""
-    monkeypatch.setenv("TZ", "UTC")
-    overnight._system_zone.cache_clear()
-    yield
-    overnight._system_zone.cache_clear()
 
 
 def _create_garmin_tables(conn: sqlite3.Connection) -> None:
